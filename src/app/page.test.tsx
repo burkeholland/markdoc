@@ -23,6 +23,7 @@ describe("Landing heading outline", () => {
     expect(markup).toContain("<footer");
     expect(markup).toContain("Offline mode launch");
     expect(markup).toContain("Write, preview, edit, comment – all in realtime with your team or agent");
+    expect(markup).toContain("A collaborative Markdown editor with offline editing, version history and GitHub publishing.");
   });
 
   it("keeps both sign-in entry points without links to removed sections", async () => {
@@ -31,5 +32,20 @@ describe("Landing heading outline", () => {
     expect(markup).toContain("Start writing");
     expect(markup).not.toContain('href="#');
     expect(markup).not.toMatch(/<(button|input)\b/);
+  });
+
+  it("describes the site and application without ratings or reviews", async () => {
+    const markup = renderToStaticMarkup(await HomePage());
+    const json = markup.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)?.[1];
+    expect(json).toBeDefined();
+    const schema = JSON.parse(json!) as { "@graph": Array<Record<string, unknown>> };
+    expect(schema["@graph"].map((item) => item["@type"])).toEqual(["WebSite", "SoftwareApplication"]);
+    expect(schema["@graph"][1]).toMatchObject({
+      name: "Markdoc",
+      applicationCategory: "DeveloperApplication",
+      offers: { price: 0, description: "Free while in preview." },
+    });
+    expect(schema["@graph"][1]).not.toHaveProperty("aggregateRating");
+    expect(schema["@graph"][1]).not.toHaveProperty("review");
   });
 });

@@ -119,6 +119,7 @@ export async function proxy(request: NextRequest) {
     && pathname === `/d/${embed.documentId}`
     && request.nextUrl.searchParams.get("embed") === "1";
   const withFramePolicy = (response: NextResponse) => {
+    if (pathname === "/" && (hasSessionCookie(cookieHeader) || embed)) response.headers.set("X-Robots-Tag", "noindex, nofollow");
     if (isEmbeddedDocument) response.headers.set("Content-Security-Policy", `frame-ancestors ${embed.parentOrigin}; ${CARD_FRAME_SOURCES}; ${PAGE_MEDIA_SOURCES}`);
     else if (framePolicyApplies(pathname)) response.headers.set("Content-Security-Policy", `${FRAME_ANCESTORS_NONE}; ${CARD_FRAME_SOURCES}; ${PAGE_MEDIA_SOURCES}`);
     return response;

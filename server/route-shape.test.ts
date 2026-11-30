@@ -81,6 +81,11 @@ describe("routeShape", () => {
     expect(routeShape(`/p/${DOCUMENT_ID_NO_DIGITS}/opengraph-image`)).toBe("/p/:id/opengraph-image");
   });
 
+  it("keeps crawler file routes recognizable without logging their query strings", () => {
+    expect(routeShape("/robots.txt?source=test")).toBe("/robots.txt");
+    expect(routeShape("/sitemap.xml?source=test")).toBe("/sitemap.xml");
+  });
+
   it("caps the shape at 120 characters and marks the cut", () => {
     const shape = routeShape(`/api/documents/${"x/".repeat(200)}`);
     expect(shape.length).toBe(ROUTE_SHAPE_MAX_LENGTH);

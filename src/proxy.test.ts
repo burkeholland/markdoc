@@ -41,6 +41,12 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("proxy: stale session cookie", () => {
+  it("marks the signed-in homepage as noindex while leaving the public homepage indexable", async () => {
+    const token = await encode({ token: { sub: "u1" }, secret: process.env.AUTH_SECRET!, salt: SESSION_COOKIE });
+    expect((await proxy(request(`${SESSION_COOKIE}=${token}`))).headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect((await proxy(request())).headers.get("x-robots-tag")).toBeNull();
+  });
+
   it("clears a garbage token, strips it from the forwarded request and warns once without a stack", async () => {
     const res = await proxy(request(`theme=dark; ${SESSION_COOKIE}=not-a-jwt`));
     expect(res.status).toBe(200);
@@ -131,7 +137,7 @@ describe("proxy: stale session cookie", () => {
   });
 });
 
-// Task #1224. The proxy owns exactly one baseline header, the frame policy: it needs the embed cookie and
+// Task #1224. The proxy owns the frame policy: it needs the embed cookie and
 // must stay off /api/*. nosniff, Referrer-Policy, Permissions-Policy and HSTS are set for every response
 // in server/index.ts (the proxy matcher never sees /api/auth, /_next/static, /_next/image, favicon.ico),
 // so they are deliberately absent here and checked end to end in e2e/security-headers.spec.ts.

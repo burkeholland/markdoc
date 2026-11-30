@@ -47,6 +47,7 @@
 .lede { max-width: 520px; font-size: 20px; line-height: 1.5; color: var(--p-ink-2); }
 .cta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 28px; }
 .note { font-size: 13px; color: var(--p-ink-4); }
+.productCopy { max-width: 520px; margin-top: 18px; font-size: 15px; line-height: 1.5; color: var(--p-ink-3); }
 .shot { padding-bottom: 48px; }
 
 .editor {

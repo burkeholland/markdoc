@@ -117,6 +117,7 @@ export function Landing() {
           <div>
             <p className={styles.lede}>Write, preview, edit, comment – all in realtime with your team or agent</p>
             <div className={styles.cta}><SignIn large>Start writing</SignIn><span className={styles.note}>Free while in preview. Uses your GitHub account.</span></div>
+            <p className={styles.productCopy}>A collaborative Markdown editor with offline editing, version history and GitHub publishing.</p>
           </div>
         </section>
         <section className={`${styles.wrap} ${styles.shot}`} aria-label="Markdoc split editor with live collaborators, comments and suggestions">
