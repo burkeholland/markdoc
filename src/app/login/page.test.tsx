@@ -162,7 +162,7 @@ describe("LoginPage metadata", () => {
   const SIGN_IN_DESCRIPTION = "Sign in to Markdoc, the collaborative Markdown editor for people and AI agents.";
 
   it("is the plain sign-in title and description when the return path has no link-preview card", async () => {
-    await expect(generateMetadata(pageProps("/settings"))).resolves.toEqual({ title: "Sign in", description: SIGN_IN_DESCRIPTION });
+    await expect(generateMetadata(pageProps("/settings"))).resolves.toEqual({ title: "Sign in", description: SIGN_IN_DESCRIPTION, robots: { index: false } });
     expect(signInPreviewMetadata).toHaveBeenCalledWith("/settings");
   });
 
@@ -176,6 +176,7 @@ describe("LoginPage metadata", () => {
       title: "Sign in",
       description: "Q3 numbers and the hiring plan.",
       openGraph: { title: "Board memo", url: "/d/document-1" },
+      robots: { index: false },
     });
     expect(signInPreviewMetadata).toHaveBeenCalledWith("/d/document-1");
   });

@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
+import type { Metadata } from "next";
 import { auth, githubConfigured } from "@/auth";
 import { Landing } from "@/components/landing/landing";
 import { Dashboard } from "@/components/dashboard/dashboard";
@@ -8,6 +9,12 @@ import { DEFAULT_DASHBOARD_SORT, SORT_COOKIE, isDashboardSort } from "@/lib/dash
 import { embeddedDocumentPath } from "@/server/http";
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: { absolute: "Markdoc — Collaborative Markdown Editor" },
+  description: "A collaborative Markdown editor for people and AI agents. Write in real time, review with comments and suggestions, and keep every version.",
+  alternates: { canonical: "/" },
+};
 
 export default async function HomePage() {
   const session = await auth();

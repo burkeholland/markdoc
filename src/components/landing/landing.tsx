@@ -115,7 +115,7 @@ export function Landing() {
         <section className={`${styles.hero} ${styles.wrap}`} aria-labelledby="landing-title">
           <h1 id="landing-title">Markdown,<br />together.</h1>
           <div>
-            <p className={styles.lede}>Write, preview, edit, comment – all in realtime with your team or agent</p>
+            <p className={styles.lede}>A collaborative Markdown editor for your team and AI agents. Write, preview, edit and comment in real time.</p>
             <div className={styles.cta}><SignIn large>Start writing</SignIn><span className={styles.note}>Free while in preview. Uses your GitHub account.</span></div>
           </div>
         </section>

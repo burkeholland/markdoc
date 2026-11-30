@@ -17,7 +17,7 @@ const SIGN_IN_DESCRIPTION = "Sign in to Markdoc, the collaborative Markdown edit
 // layout's generic card.
 export async function generateMetadata({ searchParams }: PageProps<"/login">): Promise<Metadata> {
   const preview = await signInPreviewMetadata(loginReturnPath((await searchParams).next));
-  return { description: SIGN_IN_DESCRIPTION, ...preview, title: "Sign in" };
+  return { description: SIGN_IN_DESCRIPTION, ...preview, title: "Sign in", robots: { index: false } };
 }
 
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {

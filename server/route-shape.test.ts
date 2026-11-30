@@ -79,6 +79,8 @@ describe("routeShape", () => {
   it("keeps the opengraph-image file route (the social card) as a static segment after an id", () => {
     expect(routeShape(`/d/${DOCUMENT_ID}/opengraph-image?v=3`)).toBe("/d/:id/opengraph-image");
     expect(routeShape(`/p/${DOCUMENT_ID_NO_DIGITS}/opengraph-image`)).toBe("/p/:id/opengraph-image");
+    expect(routeShape("/robots.txt")).toBe("/robots.txt");
+    expect(routeShape("/sitemap.xml")).toBe("/sitemap.xml");
   });
 
   it("caps the shape at 120 characters and marks the cut", () => {
