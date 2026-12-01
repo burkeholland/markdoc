@@ -20,6 +20,7 @@ const REPO_DOC: DocumentDto = {
   storage: "repo",
   linkAccess: "private",
   linkPreview: false,
+  listPrivacy: "visible",
   ownerId: "owner-1",
   gistId: null,
   gistFile: null,

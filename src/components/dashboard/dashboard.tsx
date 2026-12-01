@@ -1,5 +1,7 @@
 "use client";
 import { Avatar, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogPrimitiveContent, DialogTitle, DialogTrigger, Kbd, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, TooltipProvider } from "@/components/ui/primitives";
+import { ListPrivacyMenu } from "@/components/list-privacy-menu";
+import { Lock as PrivacyLock } from "lucide-react";
 import { GitHubIcon } from "@/components/ui/github-icon";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 
@@ -222,6 +224,7 @@ interface DeleteOperation {
 interface SearchAuthority {
   mount: symbol;
   visit: symbol;
+  revision: number;
   user: DashboardProps["user"];
   userId: string;
 }
@@ -432,15 +435,17 @@ export function Dashboard({ user, documents: initialDocuments, githubAvailable, 
   const longPressTimer = useRef<number | undefined>(undefined);
   const longPressed = useRef<string | null>(null);
   const [searchMount] = useState(() => Symbol("dashboard-search"));
+  const [searchRevision, setSearchRevision] = useState(0);
   const searchAuthority = useMemo<SearchAuthority>(
     () =>
       Object.freeze({
         mount: searchMount,
         visit: Symbol("dashboard-user-visit"),
+        revision: searchRevision,
         user,
         userId: user.id,
       }),
-    [searchMount, user],
+    [searchMount, user, searchRevision],
   );
   const searchAuthorityRef = useRef<SearchAuthority | null>(null);
   const searchShortcutOwnerRef = useRef<SearchShortcutOwner | null>(null);
@@ -738,28 +743,15 @@ export function Dashboard({ user, documents: initialDocuments, githubAvailable, 
     starStatesRef.current = next;
     setStarStates(next);
   }, []);
-  /**
-   * Folders a document has been moved to in this session, by document id. The page is server-rendered
-   * with its documents, so a move has to show immediately here — the same shape `starStates` uses for
-   * stars. Cleared when the server sends a fresh list (#2377).
-   */
-  const [folderOverrides, setFolderOverrides] = useState<Record<string, string | null>>({});
-  const folderPropsRef = useRef(initialDocuments);
-  useEffect(() => {
-    if (folderPropsRef.current === initialDocuments) return;
-    folderPropsRef.current = initialDocuments;
-    setFolderOverrides({});
-  }, [initialDocuments]);
+  const [documentSnapshot, setDocumentSnapshot] = useState<{ source: Doc[]; documents: Doc[] } | null>(null);
+  const listedDocuments = documentSnapshot?.source === initialDocuments ? documentSnapshot.documents : initialDocuments;
 
   const documents = useMemo(
     () =>
-      initialDocuments
+      listedDocuments
         .filter((d) => !deletedIds.has(d.id))
-        .map((d) => {
-          const starred = starStates[d.id] ? { ...d, starred: starStates[d.id].value } : d;
-          return d.id in folderOverrides ? { ...starred, folderId: folderOverrides[d.id] } : starred;
-        }),
-    [initialDocuments, starStates, folderOverrides, deletedIds],
+        .map((d) => starStates[d.id] ? { ...d, starred: starStates[d.id].value } : d),
+    [listedDocuments, starStates, deletedIds],
   );
   useEffect(() => {
     if (deletePropsRef.current === initialDocuments) return;
@@ -993,7 +985,7 @@ export function Dashboard({ user, documents: initialDocuments, githubAvailable, 
       return;
     }
 
-    const currentIds = new Set(initialDocuments.map((doc) => doc.id));
+    const currentIds = new Set(listedDocuments.map((doc) => doc.id));
     for (const doc of serverResults ?? []) currentIds.add(doc.id);
     const removed = Object.keys(starStatesRef.current).filter((id) => !currentIds.has(id));
     if (removed.length === 0) return;
@@ -1004,7 +996,7 @@ export function Dashboard({ user, documents: initialDocuments, githubAvailable, 
     }
     starStatesRef.current = next;
     setStarStates(next);
-  }, [initialDocuments, serverResults]);
+  }, [initialDocuments, listedDocuments, serverResults]);
   useEffect(
     () => () => {
       starRequests.current.clear();
@@ -1153,23 +1145,44 @@ export function Dashboard({ user, documents: initialDocuments, githubAvailable, 
     async (documentIds: readonly string[], folderId: string | null) => {
       if (documentIds.length === 0 || moving) return;
       setMoving(true);
+      const ownsMove = () => searchAuthorityRef.current?.mount === searchMount && searchAuthorityRef.current.user === user;
       try {
         const { moved } = await api.documents.move(documentIds, folderId);
-        setFolderOverrides((current) => {
-          const next = { ...current };
-          for (const id of moved) next[id] = folderId;
-          return next;
-        });
+        if (!ownsMove()) return;
         clearSelection();
         // The chip counts live on the server; refresh them rather than guessing the arithmetic.
         void folders.refresh();
         if (moved.length > 0) {
+          const request = searchRequestOwner.current;
+          if (request) retireSearchRequest(request);
+          const debounce = searchDebounceOwner.current;
+          if (debounce) retireSearchDebounce(debounce);
+          setSearchRevision((revision) => revision + 1);
+          // Neither old search results nor title-filter fallbacks may reveal pre-move text.
+          const movedIds = new Set(moved);
+          setDocumentSnapshot((current) => ({
+            source: initialDocuments,
+            documents: (current?.source === initialDocuments ? current.documents : initialDocuments).map<Doc>((d) =>
+              movedIds.has(d.id) ? {
+                ...d, folderId, folderName: folders.folders.find((folder) => folder.id === folderId)?.name ?? null,
+                title: "Hidden document", excerpt: "", repoPath: null, effectiveListPrivacy: "title",
+              } : d),
+          }));
           const count = `${moved.length} document${moved.length === 1 ? "" : "s"}`;
           // "to Not in a folder" reads as a mistake, so the top level gets its own wording.
           const message = folderId
             ? `Moved ${count} to ${folders.folders.find((f) => f.id === folderId)?.name ?? "the folder"}`
             : `Moved ${count} out of the folder`;
           publishNotice({ message, kind: "info" });
+          try {
+            const refreshed = await api.documents.list();
+            if (ownsMove()) setDocumentSnapshot({ source: initialDocuments, documents: refreshed.documents });
+          } catch (err) {
+            if (ownsMove()) publishNotice({
+              message: `Documents moved, but the list could not refresh. ${apiErrorText(err, "Please try again.")} Reload to see their current appearance.`,
+              kind: "error",
+            });
+          }
         }
       } catch (err) {
         publishNotice({ message: apiErrorText(err, "Could not move the document"), kind: "error" });
@@ -1177,7 +1190,7 @@ export function Dashboard({ user, documents: initialDocuments, githubAvailable, 
         setMoving(false);
       }
     },
-    [moving, clearSelection, folders, publishNotice],
+    [moving, clearSelection, folders, publishNotice, initialDocuments, user, searchMount, retireSearchDebounce, retireSearchRequest],
   );
 
   const createOwner = useRef(user.id);
@@ -1290,8 +1303,8 @@ export function Dashboard({ user, documents: initialDocuments, githubAvailable, 
   const listDocs = useCallback(async (qs: string) => {
     const res = await fetch(`/api/documents${qs}`);
     if (!res.ok) throw new Error(`Could not load documents (${res.status})`);
-    const data = (await res.json()) as { documents: { id: string; title: string }[] };
-    return data.documents.map((d) => ({ id: d.id, title: d.title }));
+    const data = (await res.json()) as { documents: DocumentSummaryDto[] };
+    return data.documents.map((d) => ({ id: d.id, title: d.title, previewHidden: d.effectiveListPrivacy !== "visible" }));
   }, []);
   const paletteCommands = useCallback(
     () =>
@@ -1892,12 +1905,13 @@ export function Dashboard({ user, documents: initialDocuments, githubAvailable, 
                         </span>
                         {d.starred && <Star size={13} className="shrink-0 text-amber-500 md:hidden" fill="currentColor" aria-label="Starred" />}
                         <StorageBadge doc={d} />
+                        {d.effectiveListPrivacy !== "visible" && <PrivacyLock size={13} className="shrink-0 text-ink-3" aria-label="Preview hidden" />}
                       </span>
                       {d.snippet ? (
                         <span className="block truncate text-[13px] text-ink-3" data-testid="search-snippet">
                           <Highlight text={d.snippet} needle={trimmed} />
                         </span>
-                      ) : (
+                      ) : d.effectiveListPrivacy !== "visible" ? null : (
                         <span className="hidden truncate text-[13px] text-ink-3 md:block">{d.excerpt || "Empty document"}</span>
                       )}
                       <span className="flex items-center gap-1.5 text-xs text-ink-3 @min-[52rem]/library-list:hidden">
@@ -1937,6 +1951,7 @@ export function Dashboard({ user, documents: initialDocuments, githubAvailable, 
                       </button>
                     </MenuTrigger>
                     <MenuContent className="w-52">
+                      {d.role === "owner" && <ListPrivacyMenu id={d.id} value={d.listPrivacy} />}
                       <MenuItem icon={<FileText size={15} />} onSelect={() => router.push(`/d/${d.id}`)}>
                         Open
                       </MenuItem>
@@ -2154,9 +2169,12 @@ export function TrashView({
               >
                 <div className="mb-2 flex items-start justify-between gap-2">
                   <h3 className="line-clamp-2 break-words text-[15px] font-semibold leading-5 text-ink">{d.title}</h3>
-                  <StorageBadge doc={d} />
+                  <span className="flex items-center gap-2">
+                    {d.effectiveListPrivacy !== "visible" && <PrivacyLock size={13} className="text-ink-3" aria-label="Preview hidden" />}
+                    <StorageBadge doc={d} />
+                  </span>
                 </div>
-                <p className="line-clamp-3 flex-1 break-words text-[13px] leading-5 text-ink-3">{d.excerpt || "Empty document"}</p>
+                {d.effectiveListPrivacy === "visible" && <p className="line-clamp-3 flex-1 break-words text-[13px] leading-5 text-ink-3">{d.excerpt || "Empty document"}</p>}
                 <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-ink-4">
                   <span className="whitespace-nowrap">
                     {d.deletedAt ? <RelativeTime date={d.deletedAt} prefix="Trashed " /> : <RelativeTime date={d.updatedAt} prefix="Edited " />}

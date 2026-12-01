@@ -37,6 +37,7 @@ const DOC: DocumentDto = {
   storage: "local",
   linkAccess: "private",
   linkPreview: false,
+  listPrivacy: "visible",
   ownerId: "owner-1",
   gistId: null,
   gistFile: null,

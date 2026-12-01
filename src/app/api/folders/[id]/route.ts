@@ -2,11 +2,15 @@ import { z } from "zod";
 import { handler, HttpError, json, readJson, requireUser, currentUser } from "@/server/http";
 import { deleteFolder, FOLDER_NAME_MAX, getFolderAccess, getFolderForOwner, listDocumentsInFolder, renameFolder, setFolderLinkAccess } from "@/server/folders";
 import { folderDto } from "@/server/dto";
+import { setFolderListPrivacy } from "@/server/folders";
 
 type Params = { params: Promise<{ id: string }> };
 
-const body = z.object({ name: z.string().trim().min(1).max(FOLDER_NAME_MAX).optional(), linkAccess: z.enum(["private", "view", "comment", "edit"]).optional() })
-  .refine((value) => (value.name !== undefined) !== (value.linkAccess !== undefined), "Choose either a name or link access");
+const body = z.object({
+  name: z.string().trim().min(1).max(FOLDER_NAME_MAX).optional(),
+  linkAccess: z.enum(["private", "view", "comment", "edit"]).optional(),
+  listPrivacy: z.enum(["visible", "preview", "title"]).optional(),
+}).refine((value) => Object.values(value).filter((v) => v !== undefined).length === 1, "Choose one folder setting");
 
 /** A read-scoped API token may look at folders but not change them, as with documents. */
 function requireFullScope(scope: string | undefined): void {
@@ -19,7 +23,12 @@ export const PATCH = handler(async (req: Request, { params }: Params) => {
   const user = await requireUser();
   requireFullScope(user.scope);
   if (user.documentIds?.length) throw new HttpError(403, "This token is restricted to other documents");
-  const { name, linkAccess } = await readJson(req, (d) => body.parse(d));
+  const { name, linkAccess, listPrivacy } = await readJson(req, (d) => body.parse(d));
+  if (listPrivacy !== undefined) {
+    const folder = await setFolderListPrivacy(id, user.id, listPrivacy);
+    if (!folder) throw new HttpError(404, "No such folder");
+    return json({ folder: folderDto({ ...folder, documentCount: 0 }) });
+  }
   if (linkAccess !== undefined) {
     if (!(await getFolderForOwner(id, user.id))) throw new HttpError(404, "No such folder");
     const folder = await setFolderLinkAccess(id, user.id, linkAccess);

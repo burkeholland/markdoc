@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { listTitleSql } from "@/server/list-privacy";
 import { and, desc, eq, gt, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import { getDb, schema } from "@/server/db";
 import type { AgentRequest, AgentRequestMode, AgentRequestResult, AgentRequestSelection, AgentRequestStatus, Role } from "@/server/db/schema";
@@ -437,7 +438,7 @@ export async function listRequestsForUser(user: Actor, opts: { status?: AgentReq
   const rows = await db
     .select({
       request: schema.agentRequests,
-      documentTitle: schema.documents.title,
+      documentTitle: listTitleSql,
       userName: schema.users.name,
       userLogin: schema.users.login,
     })

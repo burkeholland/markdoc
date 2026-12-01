@@ -66,6 +66,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 import { ApiError, api } from "@/lib/api";
 import { PICKER_TEMPLATES, type Template } from "@/lib/templates";
 import { Dashboard, TemplateGrid, TrashView, type DashboardProps } from "./dashboard";
+import { DOCUMENT_DRAG_TYPE } from "./folders";
 
 const SEARCH_DEBOUNCE_MS = 250;
 const USER = { id: "owner", name: "Owner", login: "owner", image: null };
@@ -75,6 +76,8 @@ function doc(id: string, title: string, excerpt = ""): DocumentSummaryDto {
     id,
     title,
     excerpt,
+    listPrivacy: "visible",
+    effectiveListPrivacy: "visible",
     storage: "local",
     updatedAt: "2026-09-07T12:00:00.000Z",
     createdAt: "2026-09-01T12:00:00.000Z",
@@ -104,6 +107,7 @@ function trashedDoc(id: string, title: string): DocumentSummaryDto {
 
 function folder(id: string, name: string, documentCount: number): FolderDto {
   return {
+    listPrivacy: "visible",
     id,
     name,
     documentCount,
@@ -915,6 +919,98 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+describe("folder moves refresh list appearance", () => {
+  const visible = doc("personal-plan", "Private appointment", "Confidential appointment details");
+  const hidden = (mode: "preview" | "title"): DocumentSummaryDto => ({
+    ...visible, folderId: "personal", folderName: "Personal", effectiveListPrivacy: mode,
+    title: mode === "title" ? "Hidden document" : visible.title, excerpt: "",
+  });
+  const drop = async (target: HTMLElement) => {
+    await act(async () => {
+      fireEvent.drop(target, { dataTransfer: {
+        types: [DOCUMENT_DRAG_TYPE], getData: () => JSON.stringify([visible.id]),
+      } });
+    });
+  };
+  beforeEach(() => {
+    listFolders.mockResolvedValue({ folders: [{ ...folder("personal", "Personal", 0), listPrivacy: "title" }] });
+    vi.spyOn(api.documents, "move").mockResolvedValue({ moved: [visible.id] });
+  });
+
+  it.each(["preview", "title"] as const)("refreshes rendered summaries when moving into and out of a %s-hidden folder", async (mode) => {
+    listFolders.mockResolvedValue({ folders: [{ ...folder("personal", "Personal", 0), listPrivacy: mode }] });
+    listDocuments.mockResolvedValueOnce({ documents: [hidden(mode)] }).mockResolvedValueOnce({ documents: [visible] });
+    renderDashboard(undefined, [visible]);
+    await act(async () => {});
+    await drop(screen.getByTestId("folder-chip"));
+    expect(screen.queryByText(visible.excerpt)).toBeNull();
+    expect(within(screen.getByTestId("document-list")).getByRole("heading")).toHaveTextContent(hidden(mode).title);
+    expect(screen.getByLabelText("Preview hidden")).toBeVisible();
+    await drop(screen.getByTestId("folder-unfiled"));
+    expect(within(screen.getByTestId("document-list")).getByRole("heading")).toHaveTextContent(visible.title);
+    expect(screen.getByText(visible.excerpt)).toBeVisible();
+    expect(screen.queryByLabelText("Preview hidden")).toBeNull();
+    expect(listDocuments).toHaveBeenCalledTimes(2);
+  });
+
+  it("invalidates completed search results and refetches the active query after moving in and out", async () => {
+    const secretResult = { ...visible, snippet: "Confidential search snippet" };
+    searchDocuments.mockResolvedValueOnce({ query: "Private", documents: [secretResult] })
+      .mockResolvedValueOnce({ query: "Private", documents: [{ ...hidden("title"), snippet: null }] })
+      .mockResolvedValueOnce({ query: "Private", documents: [secretResult] });
+    listDocuments.mockResolvedValueOnce({ documents: [hidden("title")] }).mockResolvedValueOnce({ documents: [visible] });
+    renderDashboard(undefined, [visible]);
+    await dispatchSearchAction(() => fireEvent.change(screen.getByTestId("search"), { target: { value: "Private" } }));
+    await settleSearch();
+    expect(screen.getByText(secretResult.snippet)).toBeVisible();
+    await drop(screen.getByTestId("folder-chip"));
+    expect(screen.queryByText(secretResult.snippet)).toBeNull();
+    expect(screen.queryByText(visible.title)).toBeNull();
+    await settleSearch();
+    expect(within(screen.getByTestId("document-list")).getByRole("heading")).toHaveTextContent("Hidden document");
+    await drop(screen.getByTestId("folder-unfiled"));
+    await settleSearch();
+    expect(within(screen.getByTestId("document-list")).getByRole("heading")).toHaveTextContent(visible.title);
+    expect(screen.getByText(secretResult.snippet)).toBeVisible();
+    expect(searchDocuments).toHaveBeenCalledTimes(3);
+  });
+
+  it("conceals moved summaries while refreshing and retires a pre-move search even if it ignores abort", async () => {
+    const oldSearch = deferred<SearchResponse>();
+    const refresh = deferred<ListResponse>();
+    searchDocuments.mockReturnValueOnce(oldSearch.promise)
+      .mockResolvedValueOnce({ query: "Private", documents: [{ ...hidden("title"), snippet: null }] });
+    listDocuments.mockReturnValueOnce(refresh.promise);
+    renderDashboard(undefined, [visible]);
+    await dispatchSearchAction(() => fireEvent.change(screen.getByTestId("search"), { target: { value: "Private" } }));
+    await settleSearch();
+    const signal = searchDocuments.mock.calls[0][1]?.signal;
+    await drop(screen.getByTestId("folder-chip"));
+    expect(signal?.aborted).toBe(true);
+    expect(screen.queryByText(visible.title)).toBeNull();
+    expect(screen.queryByText(visible.excerpt)).toBeNull();
+    await act(async () => { refresh.resolve({ documents: [hidden("title")] }); await refresh.promise; });
+    await settleSearch();
+    await act(async () => {
+      oldSearch.resolve({ query: "Private", documents: [{ ...visible, snippet: "Stale confidential search text" }] });
+      await oldSearch.promise;
+    });
+    expect(within(screen.getByTestId("document-list")).getByRole("heading")).toHaveTextContent("Hidden document");
+    expect(screen.queryByText(visible.title)).toBeNull();
+    expect(screen.queryByText("Stale confidential search text")).toBeNull();
+  });
+
+  it("fails closed if the summary refresh fails after a successful move", async () => {
+    listDocuments.mockRejectedValueOnce(new Error("offline"));
+    renderDashboard(undefined, [visible]);
+    await act(async () => {});
+    await drop(screen.getByTestId("folder-chip"));
+    expect(within(screen.getByTestId("document-list")).getByRole("heading")).toHaveTextContent("Hidden document");
+    expect(screen.queryByText(visible.title)).toBeNull();
+    expect(screen.queryByText(visible.excerpt)).toBeNull();
+  });
 });
 
 describe("dashboard document Share entry points", () => {

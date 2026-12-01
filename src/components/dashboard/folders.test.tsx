@@ -8,6 +8,7 @@ type MoveResponse = { moved: string[] };
 type FolderPeople = { owner: { login: string | null; name: string | null; image: string | null } | null; collaborators: CollaboratorDto[]; linkAccess?: FolderDto["linkAccess"]; exceptions?: Record<string, import("@/server/folders").FolderAccessException[]> };
 
 const listFolders = vi.fn<() => Promise<ListResponse>>();
+const listDocuments = vi.fn<() => Promise<{ documents: DocumentSummaryDto[] }>>();
 const createFolder = vi.fn<(name: string) => Promise<{ folder: FolderDto }>>();
 const renameFolder = vi.fn<(id: string, name: string) => Promise<{ folder: FolderDto }>>();
 const deleteFolder = vi.fn<(id: string) => Promise<{ ok: true; trashed: number }>>();
@@ -33,7 +34,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
       documents: {
         ...actual.api.documents,
         search: async (query: string) => ({ query, documents: [] }),
-        list: async () => ({ documents: [] }),
+        list: () => listDocuments(),
         move: (ids: readonly string[], folderId: string | null) => moveDocuments(ids, folderId),
       },
       folders: {
@@ -66,6 +67,8 @@ function doc(id: string, title: string, folderId: string | null = null, ownerId 
     id,
     title,
     excerpt: "",
+    listPrivacy: "visible",
+    effectiveListPrivacy: "visible",
     storage: "local",
     updatedAt: "2026-09-07T12:00:00.000Z",
     createdAt: "2026-09-01T12:00:00.000Z",
@@ -87,6 +90,7 @@ function doc(id: string, title: string, folderId: string | null = null, ownerId 
 
 function folder(id: string, name: string, documentCount = 0): FolderDto {
   return {
+    listPrivacy: "visible",
     id,
     name,
     documentCount,
@@ -127,6 +131,7 @@ function cardTitles(): string[] {
 
 beforeEach(() => {
   listFolders.mockReset().mockResolvedValue({ folders: [] });
+  listDocuments.mockReset().mockResolvedValue({ documents: [] });
   createFolder.mockReset();
   renameFolder.mockReset();
   deleteFolder.mockReset();
@@ -602,6 +607,7 @@ describe("moving a document from its card menu", () => {
   it("files it and shows it under the folder straight away", async () => {
     listFolders.mockResolvedValue({ folders: [folder("f1", "Recipes")] });
     moveDocuments.mockResolvedValue({ moved: ["d1"] });
+    listDocuments.mockResolvedValue({ documents: [doc("d1", "Soup", "f1")] });
     await mount([doc("d1", "Soup")]);
     await waitFor(() => expect(screen.getAllByTestId("folder-chip")).toHaveLength(1));
 
@@ -609,9 +615,10 @@ describe("moving a document from its card menu", () => {
     fireEvent.click(await screen.findByTestId("move-to-folder"));
     await waitFor(() => expect(moveDocuments).toHaveBeenCalledWith(["d1"], "f1"));
 
-    // The page was server-rendered with the old folder, so the move has to show from local state.
+    // Replace the server-rendered old folder with its fresh summary, without a page reload.
     fireEvent.click(screen.getByTestId("folder-chip"));
     await waitFor(() => expect(cardTitles()).toEqual(["Soup"]));
+    expect(listDocuments).toHaveBeenCalledOnce();
   });
 
   it("does not offer the folder the document is already in", async () => {

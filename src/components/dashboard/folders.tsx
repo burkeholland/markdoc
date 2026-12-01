@@ -5,6 +5,7 @@ import { Check, Folder, FolderPlus, Inbox, MoreVertical, Pencil, Share2, Trash2,
 import { ApiError, api, apiErrorText, type CollaboratorDto, type FolderDto } from "@/lib/api";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
+import { ListPrivacyMenu } from "@/components/list-privacy-menu";
 import { FOLDER_NAME_MAX } from "@/lib/folder-name";
 import { cn } from "@/lib/utils";
 import type { LinkAccess, Role } from "@/server/db/schema";
@@ -180,6 +181,7 @@ function sameFolders(a: readonly FolderDto[], b: readonly FolderDto[]): boolean 
       (folder, i) =>
         folder.id === b[i].id &&
         folder.name === b[i].name &&
+        folder.listPrivacy === b[i].listPrivacy &&
         folder.documentCount === b[i].documentCount &&
         folder.role === b[i].role &&
         folder.ownerId === b[i].ownerId &&
@@ -324,8 +326,9 @@ export function FolderRail({ state, unfiledCount, folderViewActive, onNavigate, 
                   <MoreVertical size={14} />
                 </button>
               </MenuTrigger>
-              <MenuContent className="w-44">
+              <MenuContent className="w-64">
                 <MenuLabel>{folder.name}</MenuLabel>
+                <ListPrivacyMenu id={folder.id} value={folder.listPrivacy} folder />
                 <MenuItem icon={<Share2 size={14} />} onSelect={() => setSharing(folder)}>
                   Share…
                 </MenuItem>

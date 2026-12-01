@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, type FolderDto } from "@/lib/api";
 import { FolderPageClient } from "./folder-client";
@@ -9,18 +10,20 @@ import { signOutSafely } from "@/lib/sign-out";
 vi.mock("@/lib/sign-out", () => ({ signOutSafely: vi.fn() }));
 
 const folder: FolderDto = {
+  listPrivacy: "visible",
   id: "planning", name: "Planning", ownerId: "owner", ownerName: "Owner", ownerLogin: "owner", role: "owner", linkAccess: "private",
   documentCount: 2, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
 };
-const documents = [
-  { id: "budget", title: "Budget", role: "owner" as const, updatedAt: folder.updatedAt },
-  { id: "schedule", title: "Schedule", role: "owner" as const, updatedAt: folder.updatedAt },
+const documents: ComponentProps<typeof FolderPageClient>["documents"] = [
+  { id: "budget", title: "Budget", role: "owner", updatedAt: folder.updatedAt, listPrivacy: "visible", effectiveListPrivacy: "visible" },
+  { id: "schedule", title: "Schedule", role: "owner", updatedAt: folder.updatedAt, listPrivacy: "visible", effectiveListPrivacy: "visible" },
 ];
 beforeEach(() => {
   window.history.replaceState(null, "", "/");
   vi.mocked(signOutSafely).mockReset().mockResolvedValue(true);
   vi.spyOn(api.documents, "get").mockResolvedValue({
     document: {
+      listPrivacy: "visible",
       id: "schedule", title: "Schedule", ownerId: "owner", storage: "local", linkAccess: "private", linkPreview: true,
       gistId: null, gistFile: null, repoOwner: null, repoName: null, repoBranch: null, repoPath: null,
       publishedAt: null, hasUnpublishedChanges: false, githubUrl: null, createdAt: folder.createdAt, updatedAt: folder.updatedAt,

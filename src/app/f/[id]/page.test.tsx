@@ -14,6 +14,7 @@ beforeEach(() => {
   vi.mocked(currentUser).mockResolvedValue(null);
   vi.mocked(getFolderAccess).mockResolvedValue({
     folder: {
+      listPrivacy: "visible",
       id: "planning", name: "Public planning", ownerId: "owner", ownerName: "Owner", ownerLogin: "owner",
       role: "viewer", linkAccess: "view", documentCount: 0,
       createdAt: new Date("2026-01-01"), updatedAt: new Date("2026-01-01"),

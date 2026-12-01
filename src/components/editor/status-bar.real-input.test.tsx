@@ -184,6 +184,7 @@ function documentDto(overrides: Partial<DocumentDto> = {}): DocumentDto {
     storage: "repo",
     linkAccess: "private",
     linkPreview: false,
+    listPrivacy: "visible",
     ownerId: "owner",
     gistId: null,
     gistFile: null,

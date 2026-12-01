@@ -1,4 +1,7 @@
-import { describe, expect, it, beforeAll } from "vitest";
+import { describe, expect, it, beforeAll, vi } from "vitest";
+
+vi.mock("@/auth", () => ({ auth: async () => null }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 
 process.env.PGLITE_DATA_DIR = "memory://";
 delete process.env.DATABASE_URL;
@@ -99,6 +102,37 @@ describe("searchDocumentsForUser", () => {
   it("does not show Bob Alice's documents", async () => {
     const hits = await searchDocumentsForUser(bob, "pelican");
     expect(hits.map((h) => h.id).sort()).toEqual(["s-private", "s-shared"]);
+  });
+
+  it("finds hidden original titles and bodies without returning either in list metadata", async () => {
+    const db = await getDb();
+    const { eq } = await import("drizzle-orm");
+    const { getDocumentAccess, listDocumentsForUser, listTrashForUser, recordDocumentOpen, starDocument } = await import("./documents");
+    const { publicDocument } = await import("./dto");
+    await db.insert(schema.documents).values({
+      id: "s-hidden", title: "Confidential narwhal", content: "# Confidential narwhal\n\nPrivate cetacean notes",
+      ownerId: alice.id, listPrivacy: "preview", storage: "repo", repoPath: "Confidential narwhal.md",
+    });
+    const preview = (await searchDocumentsForUser(alice, "cetacean"))[0];
+    expect(preview).toMatchObject({ title: "Confidential narwhal", excerpt: "", snippet: null, effectiveListPrivacy: "preview" });
+    await db.update(schema.documents).set({ listPrivacy: "title" }).where(eq(schema.documents.id, "s-hidden"));
+    await starDocument(alice.id, "s-hidden");
+    await recordDocumentOpen(alice.id, "s-hidden");
+    for (const needle of ["narwhal", "cetacean"]) {
+      const hits = await searchDocumentsForUser(alice, needle);
+      expect(hits).toHaveLength(1);
+      expect(hits[0]).toMatchObject({ id: "s-hidden", title: "Hidden document", excerpt: "", snippet: null, repoPath: null });
+      expect(JSON.stringify(hits)).not.toMatch(/narwhal|cetacean|Private/);
+    }
+    const starred = (await listDocumentsForUser(alice, { starred: true })).find((d) => d.id === "s-hidden")!;
+    expect(starred).toMatchObject({ title: "Hidden document", excerpt: "", effectiveListPrivacy: "title" });
+    expect(starred.lastOpenedAt).toBeInstanceOf(Date);
+    const access = (await getDocumentAccess("s-hidden", alice))!;
+    expect(access.role).toBe("owner");
+    expect(publicDocument(access.doc)).toMatchObject({ title: "Confidential narwhal", linkAccess: "private" });
+    expect(await getDocumentAccess("s-hidden", bob)).toBeNull();
+    await db.update(schema.documents).set({ deletedAt: new Date() }).where(eq(schema.documents.id, "s-hidden"));
+    expect((await listTrashForUser(alice)).find((d) => d.id === "s-hidden")).toMatchObject({ title: "Hidden document", excerpt: "" });
   });
 });
 
