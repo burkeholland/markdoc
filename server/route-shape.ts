@@ -132,11 +132,15 @@ export const STATIC_SEGMENTS: ReadonlySet<string> = new Set([
   "login",
   "p",
   "settings",
-  // src/app/d/[id]/* and p/[id]/*: Next file routes (opengraph-image.tsx → /d/:id/opengraph-image)
+  // Next file routes, including opengraph-image.tsx → /d/:id/opengraph-image
   "opengraph-image",
+  "robots",
+  "sitemap",
   // Files served from src/app and public/
   "favicon.ico",
   "icon.svg",
+  "robots.txt",
+  "sitemap.xml",
   "brand",
   "favicon.svg",
   "mark.svg",

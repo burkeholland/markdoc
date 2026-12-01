@@ -290,6 +290,12 @@ Next bundles server dependencies; `serverExternalPackages` in `next.config.ts` l
 - **Per-user tables for organising.** `star` and `recent` rows drive the dashboard's stars, recently-opened order and sort; trash is a `deleted_at` column on `document` that hides it from every route until it is restored or purged after 30 days.
 - **Build.** `drizzle-orm` is bundled into the server (not externalised; see the note under *Run the production build locally*), and `src/server/db/externals.test.ts` pins the short list of packages Node loads from `node_modules`.
 
+## Search indexing
+
+The sitemap lists only the homepage. Sign-in, app, API and user-document routes are marked `noindex`; shared-document link previews still work.
+
+An owner still needs to verify `https://markdoc.app` in Google Search Console and Bing Webmaster Tools, submit `https://markdoc.app/sitemap.xml`, and record a 30-day baseline of indexed pages, search queries, impressions and clicks. Signup conversion tracking is tracked separately in #2621 and #2622.
+
 ## Deploy to Azure
 
 Markdoc's current hosting route is the existing Linux VM **`markdoc-pg` in

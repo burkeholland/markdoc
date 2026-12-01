@@ -38,6 +38,10 @@ describe("root metadata", () => {
     expect(metadata.openGraph?.siteName).toBe("Markdoc");
     expect(metadata.twitter).toMatchObject({ card: "summary_large_image" });
   });
+
+  it("keeps app pages out of search unless a page explicitly opts in", () => {
+    expect(metadata.robots).toEqual({ index: false, follow: false });
+  });
 });
 
 // The not-found route is prerendered at build time, when the public origin is unknown, so any

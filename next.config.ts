@@ -27,6 +27,12 @@ const nextConfig: NextConfig = {
     localPatterns: [],
     remotePatterns: [],
   },
+  async headers() {
+    return ["/api/:path*", "/d/:path*", "/p/:path*", "/f/:path*", "/login/:path*", "/settings/:path*", "/signout/:path*", "/embed/:path*"].map((source) => ({
+      source,
+      headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }],
+    }));
+  },
   // `next build` type-checks the whole tsconfig project, including playwright.config.ts and e2e/**, and
   // fails inside the container image (whose context has no test code). tsconfig.build.json extends the
   // base and excludes test-only files; `next dev` / `next typegen` / `npm run typecheck` keep tsconfig.json.

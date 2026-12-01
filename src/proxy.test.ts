@@ -131,7 +131,7 @@ describe("proxy: stale session cookie", () => {
   });
 });
 
-// Task #1224. The proxy owns exactly one baseline header, the frame policy: it needs the embed cookie and
+// Task #1224. The proxy owns the frame policy: it needs the embed cookie and
 // must stay off /api/*. nosniff, Referrer-Policy, Permissions-Policy and HSTS are set for every response
 // in server/index.ts (the proxy matcher never sees /api/auth, /_next/static, /_next/image, favicon.ico),
 // so they are deliberately absent here and checked end to end in e2e/security-headers.spec.ts.
