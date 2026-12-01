@@ -302,7 +302,7 @@ export function FolderRail({ state, unfiledCount, folderViewActive, onNavigate, 
           <span key={folder.id} className="group/folder relative block">
             <button
               type="button"
-              className={cn(sidebarRowClass(sameSelection(selection, folder.id), dropTarget === folder.id), "pr-10")}
+              className={sidebarRowClass(sameSelection(selection, folder.id), dropTarget === folder.id)}
               onClick={() => select(folder.id)}
               aria-current={sameSelection(selection, folder.id) ? "page" : undefined}
               data-testid="folder-chip"

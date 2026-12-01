@@ -78,6 +78,20 @@ test.describe("folders", () => {
     await expect.poll(() => cardTitles(page)).toEqual(["Soup"]);
   });
 
+  test("aligns owned folder counts with the unfiled count", async () => {
+    const page = user.page;
+    await page.setViewportSize({ width: 780, height: 493 });
+    await goHome(page);
+    await newFolder(page, "Alignment");
+    await page.mouse.move(1000, 900);
+
+    const countRight = async (testId: string) =>
+      page.getByTestId(testId).locator(":scope > span:last-of-type").evaluate((count) => count.getBoundingClientRect().right);
+    const difference = async () => Math.abs((await countRight("folder-chip")) - (await countRight("folder-unfiled")));
+
+    await expect.poll(difference).toBe(0);
+  });
+
   test("does not offer the folder a document is already in", async () => {
     const page = user.page;
     await createDocument(page, "# Soup\n", "Soup");
