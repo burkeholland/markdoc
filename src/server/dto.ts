@@ -2,6 +2,7 @@ import type { Document } from "@/server/db/schema";
 import type { LinkAccess, Role } from "@/server/db/schema";
 import type { DocumentMeta } from "@/server/documents";
 import { githubUrlFor } from "@/server/publish";
+import type { ListPrivacy } from "@/lib/list-privacy";
 
 export type DocumentDto = ReturnType<typeof publicDocument>;
 
@@ -19,6 +20,7 @@ export function publicDocument(doc: PublicDocumentSource) {
     storage: doc.storage,
     linkAccess: doc.linkAccess,
     linkPreview: doc.linkPreview,
+    listPrivacy: doc.listPrivacy,
     ownerId: doc.ownerId,
     gistId: doc.gistId,
     gistFile: doc.gistFile,
@@ -38,6 +40,7 @@ export type FolderDto = ReturnType<typeof folderDto>;
 
 /** A folder as the dashboard sees it. Dates as ISO strings, like every other DTO here. */
 export function folderDto(folder: {
+  listPrivacy: ListPrivacy;
   id: string;
   name: string;
   documentCount: number;
@@ -51,6 +54,7 @@ export function folderDto(folder: {
 }) {
   return {
     id: folder.id,
+    listPrivacy: folder.listPrivacy,
     name: folder.name,
     documentCount: folder.documentCount,
     createdAt: folder.createdAt.toISOString(),

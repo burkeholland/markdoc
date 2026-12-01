@@ -75,6 +75,8 @@ function doc(id: string, title: string, excerpt = ""): DocumentSummaryDto {
     id,
     title,
     excerpt,
+    listPrivacy: "visible",
+    effectiveListPrivacy: "visible",
     storage: "local",
     updatedAt: "2026-09-07T12:00:00.000Z",
     createdAt: "2026-09-01T12:00:00.000Z",
@@ -104,6 +106,7 @@ function trashedDoc(id: string, title: string): DocumentSummaryDto {
 
 function folder(id: string, name: string, documentCount: number): FolderDto {
   return {
+    listPrivacy: "visible",
     id,
     name,
     documentCount,

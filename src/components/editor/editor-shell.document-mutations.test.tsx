@@ -150,6 +150,7 @@ const DOC: DocumentDto = {
   storage: "repo",
   linkAccess: "private",
   linkPreview: false,
+  listPrivacy: "visible",
   ownerId: USER.id,
   gistId: null,
   gistFile: null,

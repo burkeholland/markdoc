@@ -13,6 +13,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import type { AdapterAccountType } from "next-auth/adapters";
+import type { ListPrivacy } from "@/lib/list-privacy";
 
 export const bytea = customType<{ data: Uint8Array; driverData: Uint8Array | Buffer }>({
   dataType() {
@@ -99,6 +100,7 @@ export const folders = pgTable(
   {
     id: text("id").primaryKey(),
     name: text("name").notNull(),
+    listPrivacy: text("list_privacy").$type<ListPrivacy>().notNull().default("visible"),
     linkAccess: text("link_access").$type<LinkAccess>().notNull().default("private"),
     ownerId: text("owner_id")
       .notNull()
@@ -119,6 +121,7 @@ export const documents = pgTable(
   {
     id: text("id").primaryKey(),
     title: text("title").notNull().default("Untitled"),
+    listPrivacy: text("list_privacy").$type<ListPrivacy>().notNull().default("visible"),
     ownerId: text("owner_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),

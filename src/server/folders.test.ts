@@ -26,6 +26,7 @@ const {
   getFolderAccess,
   listDocumentsInFolder,
   setFolderLinkAccess,
+  setFolderListPrivacy,
   folderAccessExceptions,
 } = await import("./folders");
 
@@ -49,6 +50,44 @@ beforeAll(async () => {
   const [b] = await db.insert(schema.users).values({ name: "Bob", login: "bob", email: "bob@example.com" }).returning();
   alice = a.id;
   bob = b.id;
+});
+
+describe("folder list appearance", () => {
+  it("inherits dynamically for existing, new and moved documents, retaining the stricter document choice", async () => {
+    const folderId = await newFolder(alice, "Personal display");
+    const existing = await newDoc(alice, "Existing private title");
+    await moveDocumentsToFolder([existing], folderId, alice);
+    expect(await setFolderListPrivacy(folderId, bob, "title")).toBeNull();
+    await setFolderListPrivacy(folderId, alice, "title");
+    const added = await createDocument({ ownerId: alice, title: "New private title", content: "private words" });
+    await moveDocumentsToFolder([added.id], folderId, alice);
+    const moved = await newDoc(alice, "Moved private title");
+    await updateDocument(moved, { listPrivacy: "preview" });
+    await moveDocumentsToFolder([moved], folderId, alice);
+    await setFolderLinkAccess(folderId, alice, "view");
+    const listings = await listDocumentsInFolder(folderId, null);
+    expect(listings).toHaveLength(3);
+    expect(listings.every((d) => d.title === "Hidden document" && d.effectiveListPrivacy === "title" && d.role === "viewer")).toBe(true);
+    const db = await getDb();
+    await db.insert(schema.collaborators).values({ documentId: existing, login: "bob", role: "editor", addedBy: alice });
+    const exceptions = await folderAccessExceptions({ id: folderId, linkAccess: "view" }, [{ login: "bob", role: "viewer" }]);
+    expect(exceptions.bob).toEqual([expect.objectContaining({ documentId: existing, documentTitle: "Hidden document", role: "editor" })]);
+    expect((await listDocumentsForUser({ id: bob, login: "bob" })).find((d) => d.id === existing))
+      .toMatchObject({ title: "Hidden document", excerpt: "", role: "editor" });
+    for (const id of [existing, added.id, moved]) {
+      const summary = (await listDocumentsForUser({ id: alice, login: "alice" })).find((d) => d.id === id);
+      expect(summary).toMatchObject({ title: "Hidden document", excerpt: "", effectiveListPrivacy: "title" });
+    }
+    expect((await getDocumentAccess(existing, null))?.role).toBe("viewer");
+    await moveDocumentsToFolder([moved], null, alice);
+    expect((await listDocumentsForUser({ id: alice, login: "alice" })).find((d) => d.id === moved))
+      .toMatchObject({ title: "Moved private title", listPrivacy: "preview", effectiveListPrivacy: "preview", excerpt: "" });
+    await updateDocument(existing, { listPrivacy: "title" });
+    await setFolderListPrivacy(folderId, alice, "visible");
+    const after = await listDocumentsInFolder(folderId, null);
+    expect(after.find((d) => d.id === existing)?.title).toBe("Hidden document");
+    expect(after.find((d) => d.id === added.id)?.title).toBe("New private title");
+  });
 });
 
 describe("boundFolderName", () => {

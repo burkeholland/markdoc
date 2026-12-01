@@ -52,6 +52,27 @@ const settle = () => new Promise((r) => setTimeout(r, 150));
 const unread = async (login: string) => (await listNotifications(login, { unread: true })).items;
 const origin = (userId: string, name: string) => ({ source: "connection", connection: { context: { userId, docId: "n-doc1", role: "editor", name, login: name.toLowerCase(), avatar: null } } });
 
+it("redacts stored notification titles and snippets using the current document and folder settings", async () => {
+  const owner = await seedUser("privacy-owner", "Privacy owner");
+  const db = await getDb();
+  await db.insert(schema.folders).values({ id: "privacy-folder", ownerId: owner.id, name: "Privacy", listPrivacy: "title" });
+  await db.insert(schema.documents).values({
+    id: "privacy-notification", ownerId: owner.id, title: "Sensitive finance", folderId: "privacy-folder", linkAccess: "comment",
+  });
+  await notify({
+    userLogin: owner.login!, documentId: "privacy-notification", kind: "mention", actorLogin: "someone",
+    refId: "privacy-comment", snippet: "Confidential body", agentTargets: ["private-agent"],
+  });
+  const hidden = (await listNotifications(owner.login!)).items;
+  expect(hidden).toHaveLength(1);
+  expect(hidden[0]).toMatchObject({ documentTitle: "Hidden document", snippet: "", agentTargets: null });
+  expect(JSON.stringify(hidden)).not.toMatch(/Sensitive finance|Confidential body|private-agent/);
+  await db.update(schema.folders).set({ listPrivacy: "preview" }).where(eq(schema.folders.id, "privacy-folder"));
+  expect((await listNotifications(owner.login!)).items[0]).toMatchObject({ documentTitle: "Sensitive finance", snippet: "" });
+  await db.update(schema.folders).set({ listPrivacy: "visible" }).where(eq(schema.folders.id, "privacy-folder"));
+  expect((await listNotifications(owner.login!)).items[0]).toMatchObject({ documentTitle: "Sensitive finance", snippet: "Confidential body" });
+});
+
 describe("notifications", () => {
   let ownerId: string;
   let aliceId: string;

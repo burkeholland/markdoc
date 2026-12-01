@@ -15,7 +15,7 @@ import type { LintIssue } from "@/editor/markdown/lint";
 import type { HeadingInfo } from "@/editor/markdown/parse";
 import { decideInsert, wrapInCodeFence } from "@/editor/markdown/renderable";
 import { activateHighlight } from "@/editor/highlight-activation";
-import { api, ApiError, apiErrorText, type SyncStatusDto, type VersionSummary } from "@/lib/api";
+import { api, ApiError, apiErrorText, type DocumentSummaryDto, type SyncStatusDto, type VersionSummary } from "@/lib/api";
 import { uploadAsset, uploadVideoAsset } from "@/lib/api";
 import type { UploadedVideo } from "@/lib/video-limits";
 import { copyText } from "@/lib/clipboard";
@@ -3113,8 +3113,8 @@ export function EditorShell({
     recentDocuments: async () => {
       const res = await fetch("/api/documents?limit=8");
       if (!res.ok) throw new Error(`Could not load documents (${res.status})`);
-      const data = (await res.json()) as { documents: { id: string; title: string }[] };
-      return data.documents.filter((d) => d.id !== doc.id).map((d) => ({ id: d.id, title: d.title }));
+      const data = (await res.json()) as { documents: DocumentSummaryDto[] };
+      return data.documents.filter((d) => d.id !== doc.id).map((d) => ({ id: d.id, title: d.title, previewHidden: d.effectiveListPrivacy !== "visible" }));
     },
   };
   // The palette reads the context when it opens; a ref keeps `paletteCommands` stable across renders.

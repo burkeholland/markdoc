@@ -1,4 +1,6 @@
 import { and, desc, eq, getTableColumns, ilike, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { effectiveListPrivacySql } from "@/server/list-privacy";
+import type { ListPrivacy } from "@/lib/list-privacy";
 import { customAlphabet } from "nanoid";
 import { getDb, schema, type Db, type Tx } from "@/server/db";
 import type { Document, Role, StorageKind } from "@/server/db/schema";
@@ -137,6 +139,8 @@ export async function getPublishedContent(docId: string): Promise<string | null>
 }
 
 export interface DocumentSummary {
+  listPrivacy: ListPrivacy;
+  effectiveListPrivacy: ListPrivacy;
   id: string;
   title: string;
   storage: StorageKind;
@@ -179,6 +183,8 @@ export const EXCERPT_PREFIX_CHARS = 1000;
 
 /** Columns a {@link DocumentSummary} is built from: metadata plus a bounded prefix of the text. */
 const summaryColumns = {
+  listPrivacy: schema.documents.listPrivacy,
+  effectiveListPrivacy: effectiveListPrivacySql,
   id: schema.documents.id,
   title: schema.documents.title,
   storage: schema.documents.storage,
@@ -198,7 +204,7 @@ const summaryColumns = {
 };
 
 type SummaryDoc = {
-  [K in keyof typeof summaryColumns]: K extends keyof Document ? Document[K] : K extends "folderName" ? string | null : string;
+  [K in keyof typeof summaryColumns]: K extends keyof Document ? Document[K] : K extends "effectiveListPrivacy" ? ListPrivacy : K extends "folderName" ? string | null : string;
 };
 
 interface VisibleRow {
@@ -252,6 +258,10 @@ async function excerptsFor(db: Awaited<ReturnType<typeof getDb>>, rows: VisibleR
   const excerpts = new Map<string, string>();
   const needFull: string[] = [];
   for (const { doc } of rows) {
+    if (doc.effectiveListPrivacy !== "visible") {
+      excerpts.set(doc.id, "");
+      continue;
+    }
     if ("content" in doc && typeof doc.content === "string") {
       excerpts.set(doc.id, excerpt(doc.content));
       continue;
@@ -271,7 +281,9 @@ async function excerptsFor(db: Awaited<ReturnType<typeof getDb>>, rows: VisibleR
 function toSummary({ doc, owner, effectiveRole, folderRole, starred, lastOpenedAt }: VisibleRow, user: SessionUser, excerpt: string): DocumentSummary {
   return {
     id: doc.id,
-    title: doc.title,
+    title: doc.effectiveListPrivacy === "title" ? "Hidden document" : doc.title,
+    listPrivacy: doc.listPrivacy,
+    effectiveListPrivacy: doc.effectiveListPrivacy,
     storage: doc.storage,
     updatedAt: doc.updatedAt,
     createdAt: doc.createdAt,
@@ -282,7 +294,7 @@ function toSummary({ doc, owner, effectiveRole, folderRole, starred, lastOpenedA
     excerpt,
     repoOwner: doc.repoOwner,
     repoName: doc.repoName,
-    repoPath: doc.repoPath,
+    repoPath: doc.effectiveListPrivacy === "title" ? null : doc.repoPath,
     gistId: doc.gistId,
     starred: starred === true,
     lastOpenedAt: lastOpenedAt ?? null,
@@ -411,7 +423,7 @@ export async function searchDocumentsForUser(user: SessionUser, q: string, { lim
     .orderBy(sql`case when ${titleMatch} then 0 else 1 end`, desc(schema.documents.updatedAt))
     .limit(limit);
   const summaries = await toSummaries(db, rows, user);
-  return summaries.map((summary, i) => ({ ...summary, snippet: contentSnippet(rows[i].doc.content, needle) }));
+  return summaries.map((summary, i) => ({ ...summary, snippet: summary.effectiveListPrivacy === "visible" ? contentSnippet(rows[i].doc.content, needle) : null }));
 }
 
 export interface CreateDocumentInput {

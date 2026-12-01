@@ -32,6 +32,7 @@ export interface Command {
 export interface DocumentRef {
   id: string;
   title: string;
+  previewHidden?: boolean;
 }
 
 /** The minimal view of a ProseMirror editor the slash items need. */
@@ -183,7 +184,7 @@ export function documentCommands(docs: DocumentRef[], navigate: (href: string) =
     title: d.title || "Untitled",
     keywords: ["document", "open"],
     group,
-    icon: "FileText",
+    icon: d.previewHidden ? "Lock" : "FileText",
     executionScope,
     run: () => navigate(`/d/${d.id}`),
   }));

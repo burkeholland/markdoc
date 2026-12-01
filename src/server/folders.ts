@@ -7,6 +7,8 @@ import { changeDocumentFolderAccess, changeFolderLinkAccess, withFolderAccessLoc
 import { effectiveRole, effectiveRoleSql, roleFromLink, type AccessSource } from "@/server/document-access";
 import { deleteDocument } from "@/server/documents";
 import { boundFolderName } from "@/lib/folder-name";
+import { effectiveListPrivacySql, listTitleSql } from "@/server/list-privacy";
+import type { ListPrivacy } from "@/lib/list-privacy";
 
 const nanoid = customAlphabet("0123456789abcdefghijklmnopqrstuvwxyz", 12);
 
@@ -14,6 +16,7 @@ export { FOLDER_NAME_MAX, boundFolderName } from "@/lib/folder-name";
 
 /** A folder plus how many live (not trashed) documents it holds. */
 export interface FolderSummary {
+  listPrivacy: ListPrivacy;
   id: string;
   name: string;
   documentCount: number;
@@ -60,6 +63,7 @@ export async function listFoldersForUser(ownerId: string, userLogin: string | nu
     .select({
       id: schema.folders.id,
       name: schema.folders.name,
+      listPrivacy: schema.folders.listPrivacy,
       linkAccess: schema.folders.linkAccess,
       createdAt: schema.folders.createdAt,
       updatedAt: schema.folders.updatedAt,
@@ -81,6 +85,7 @@ export async function listFoldersForUser(ownerId: string, userLogin: string | nu
         .select({
           id: schema.folders.id,
           name: schema.folders.name,
+          listPrivacy: schema.folders.listPrivacy,
           linkAccess: schema.folders.linkAccess,
           createdAt: schema.folders.createdAt,
           updatedAt: schema.folders.updatedAt,
@@ -123,7 +128,7 @@ export async function getFolderForUser(folderId: string, userId: string, login: 
 export async function getFolderAccess(folderId: string, user: { id: string; login: string | null } | null) {
   const db = await getDb();
   const [row] = await db.select({
-    id: schema.folders.id, name: schema.folders.name, linkAccess: schema.folders.linkAccess,
+    id: schema.folders.id, name: schema.folders.name, linkAccess: schema.folders.linkAccess, listPrivacy: schema.folders.listPrivacy,
     ownerId: schema.folders.ownerId, ownerName: schema.users.name, ownerLogin: schema.users.login,
     createdAt: schema.folders.createdAt, updatedAt: schema.folders.updatedAt,
     documentCount: sql<number>`(select count(*)::int from ${schema.documents} where ${schema.documents.folderId} = ${schema.folders.id} and ${schema.documents.deletedAt} is null)`,
@@ -143,11 +148,19 @@ export async function listDocumentsInFolder(folderId: string, user: { id: string
   const db = await getDb();
   const access = effectiveRoleSql(schema.documents, user ? { ...user, signedIn: true } : null);
   return db.select({
-    id: schema.documents.id, title: schema.documents.title, updatedAt: schema.documents.updatedAt,
+    id: schema.documents.id, title: listTitleSql, updatedAt: schema.documents.updatedAt,
+    listPrivacy: schema.documents.listPrivacy, effectiveListPrivacy: effectiveListPrivacySql,
     role: access.role, source: access.source,
   }).from(schema.documents).where(and(
     eq(schema.documents.folderId, folderId), isNull(schema.documents.deletedAt), sql`${access.role} is not null`,
-  )).orderBy(asc(schema.documents.title));
+  )).orderBy(asc(listTitleSql));
+}
+
+export async function setFolderListPrivacy(folderId: string, ownerId: string, listPrivacy: ListPrivacy): Promise<Folder | null> {
+  const db = await getDb();
+  const [folder] = await db.update(schema.folders).set({ listPrivacy, updatedAt: new Date() })
+    .where(and(eq(schema.folders.id, folderId), eq(schema.folders.ownerId, ownerId))).returning();
+  return folder ?? null;
 }
 
 export async function setFolderLinkAccess(folderId: string, ownerId: string, linkAccess: LinkAccess): Promise<Folder | null> {
@@ -177,7 +190,7 @@ export async function folderAccessExceptions(
   const db = await getDb();
   const logins = [...new Set(grants.map((grant) => normalizeCollaboratorLogin(grant.login)))];
   const [documents, direct] = await Promise.all([
-    db.select({ id: schema.documents.id, title: schema.documents.title, linkAccess: schema.documents.linkAccess })
+    db.select({ id: schema.documents.id, title: listTitleSql, linkAccess: schema.documents.linkAccess })
       .from(schema.documents).where(and(eq(schema.documents.folderId, folder.id), isNull(schema.documents.deletedAt))).orderBy(asc(schema.documents.title)),
     db.select({ documentId: schema.collaborators.documentId, login: schema.collaborators.login, role: schema.collaborators.role })
       .from(schema.collaborators).innerJoin(schema.documents, eq(schema.documents.id, schema.collaborators.documentId))

@@ -1,4 +1,5 @@
 import type { DocumentDto, FolderDto } from "@/server/dto";
+import type { ListPrivacy } from "@/lib/list-privacy";
 import type { DocumentSummary, SearchResult } from "@/server/documents";
 import type { ActivityAction, LinkAccess, NotificationKind, Role, TokenScope } from "@/server/db/schema";
 import type { FolderAccessException } from "@/server/folders";
@@ -226,7 +227,7 @@ export const api = {
     starred: (id: string) => request<{ starred: boolean }>(`/api/documents/${id}/star`),
     star: (id: string) => request<{ starred: true }>(`/api/documents/${id}/star`, { method: "PUT" }),
     unstar: (id: string) => request<{ starred: false }>(`/api/documents/${id}/star`, { method: "DELETE" }),
-    patch: (id: string, body: { title?: string; linkAccess?: DocumentDto["linkAccess"]; linkPreview?: boolean }) =>
+    patch: (id: string, body: { title?: string; linkAccess?: DocumentDto["linkAccess"]; linkPreview?: boolean; listPrivacy?: ListPrivacy }) =>
       request<{ document: DocumentDto; warnings?: string[] }>(`/api/documents/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
     /** Move to the trash; `permanent` removes the document for good (also from the trash). */
     delete: (id: string, opts: { permanent?: boolean } = {}) =>
@@ -313,6 +314,8 @@ export const api = {
       request<{ moved: string[] }>("/api/documents/move", { method: "POST", body: JSON.stringify({ documentIds, folderId }) }),
   },
   folders: {
+    updateListPrivacy: (id: string, listPrivacy: ListPrivacy) =>
+      request<{ folder: FolderDto }>(`/api/folders/${id}`, { method: "PATCH", body: JSON.stringify({ listPrivacy }) }),
     list: () => request<{ folders: FolderDto[] }>("/api/folders", { cache: "no-store" }),
     create: (name: string) => request<{ folder: FolderDto }>("/api/folders", { method: "POST", body: JSON.stringify({ name }) }),
     collaborators: (id: string) =>

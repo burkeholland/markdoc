@@ -22,6 +22,7 @@ const patchSchema = z.object({
   title: z.string().trim().min(1).max(DOCUMENT_TITLE_MAX).optional(),
   linkAccess: z.enum(["private", "view", "comment", "edit"]).optional(),
   linkPreview: z.boolean().optional(),
+  listPrivacy: z.enum(["visible", "preview", "title"]).optional(),
 });
 
 /**
@@ -49,10 +50,11 @@ export const PATCH = handler(async (req: Request, { params }: Params) => {
   const { id } = await params;
   const body = await readJson(req, (d) => patchSchema.parse(d));
   // Who can open the document, and what its link preview shows to anyone, are the owner's to decide.
-  const ownerOnly = body.linkAccess !== undefined || body.linkPreview !== undefined;
+  const ownerOnly = body.linkAccess !== undefined || body.linkPreview !== undefined || body.listPrivacy !== undefined;
   const { doc: current, role, user } = await requireAccess(id, ownerOnly ? "own" : "edit");
   if (!user) throw new HttpError(401, "Sign in required");
   const patch: Partial<Document> = {};
+  if (body.listPrivacy !== undefined) patch.listPrivacy = body.listPrivacy;
   if (body.linkAccess !== undefined) patch.linkAccess = body.linkAccess;
   if (body.linkPreview !== undefined && body.linkPreview !== current.linkPreview) patch.linkPreview = body.linkPreview;
   if (body.title !== undefined) {

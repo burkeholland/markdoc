@@ -3,6 +3,8 @@ import { Avatar, Menu, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRad
 import { GitHubIcon } from "@/components/ui/github-icon";
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ListPrivacyMenu } from "@/components/list-privacy-menu";
+import type { ListPrivacy } from "@/lib/list-privacy";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -1254,6 +1256,7 @@ function PublishMenu({ props }: { props: HeaderProps }) {
 
 export const Header = memo(function Header(props: HeaderProps) {
   const { session, doc, compact, githubConfigured, embed = false, connectAgentNonce = 0 } = props;
+  const [privacyOverride, setPrivacyOverride] = useState<{ id: string; value: ListPrivacy } | null>(null);
   const router = useRouter();
   const openComments = useSessionValue(session, (s) => s.comments.list().filter((c) => !c.resolved).length);
   const linked = doc.storage !== "local";
@@ -1382,6 +1385,9 @@ export const Header = memo(function Header(props: HeaderProps) {
             <MenuItem icon={<Activity size={15} />} onSelect={() => props.onActivity()} data-testid="menu-activity">
               Activity
             </MenuItem>
+            {props.isOwner && <ListPrivacyMenu id={doc.id}
+              value={privacyOverride?.id === doc.id ? privacyOverride.value : doc.listPrivacy}
+              onChange={(value) => setPrivacyOverride({ id: doc.id, value })} />}
             {canEdit && (
               <MenuItem icon={<Pencil size={15} />} onSelect={() => props.onNameVersion()}>
                 Name current version

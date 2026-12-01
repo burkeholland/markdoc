@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { effectiveListPrivacySql, listTitleSql } from "@/server/list-privacy";
 import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { getDb, schema } from "@/server/db";
 import { accessibleLoginsForDocument, effectiveRoleSql } from "@/server/document-access";
@@ -202,12 +203,12 @@ export async function listNotifications(login: string, opts: { unread?: boolean;
       id: schema.notifications.id,
       kind: schema.notifications.kind,
       documentId: schema.notifications.documentId,
-      documentTitle: schema.documents.title,
+      documentTitle: listTitleSql,
       actorLogin: schema.notifications.actorLogin,
       actorName: schema.notifications.actorName,
       refId: schema.notifications.refId,
-      snippet: schema.notifications.snippet,
-      agentTargets: schema.notifications.agentTargets,
+      snippet: sql<string>`case when (${effectiveListPrivacySql}) = 'visible' then ${schema.notifications.snippet} else '' end`,
+      agentTargets: sql<string[] | null>`case when (${effectiveListPrivacySql}) = 'visible' then ${schema.notifications.agentTargets} else null end`,
       createdAt: schema.notifications.createdAt,
       readAt: schema.notifications.readAt,
     })

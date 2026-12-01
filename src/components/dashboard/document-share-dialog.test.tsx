@@ -9,6 +9,7 @@ import { useState } from "react";
 function document(id = "budget", title = "Budget"): DocumentDto {
   return {
     id, title, ownerId: "owner", storage: "local", linkAccess: "private", linkPreview: true,
+    listPrivacy: "visible",
     gistId: null, gistFile: null, repoOwner: null, repoName: null, repoBranch: null, repoPath: null,
     publishedAt: null, hasUnpublishedChanges: false, githubUrl: null,
     createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",

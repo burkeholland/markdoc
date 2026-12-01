@@ -120,6 +120,7 @@ const DOC_A: DocumentDto = {
   storage: "local",
   linkAccess: "private",
   linkPreview: false,
+  listPrivacy: "visible",
   ownerId: USER.id,
   gistId: null,
   gistFile: null,

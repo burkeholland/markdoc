@@ -37,6 +37,8 @@ const doc = (id: string, title: string, deletedAt: string | null = null): Docume
   id,
   title,
   excerpt: "",
+  listPrivacy: "visible",
+  effectiveListPrivacy: "visible",
   storage: "local",
   updatedAt: "2026-09-07T12:00:00.000Z",
   createdAt: "2026-09-01T12:00:00.000Z",

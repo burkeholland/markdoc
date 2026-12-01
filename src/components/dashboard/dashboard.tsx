@@ -1,5 +1,7 @@
 "use client";
 import { Avatar, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogPrimitiveContent, DialogTitle, DialogTrigger, Kbd, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, TooltipProvider } from "@/components/ui/primitives";
+import { ListPrivacyMenu } from "@/components/list-privacy-menu";
+import { Lock as PrivacyLock } from "lucide-react";
 import { GitHubIcon } from "@/components/ui/github-icon";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 
@@ -1290,8 +1292,8 @@ export function Dashboard({ user, documents: initialDocuments, githubAvailable, 
   const listDocs = useCallback(async (qs: string) => {
     const res = await fetch(`/api/documents${qs}`);
     if (!res.ok) throw new Error(`Could not load documents (${res.status})`);
-    const data = (await res.json()) as { documents: { id: string; title: string }[] };
-    return data.documents.map((d) => ({ id: d.id, title: d.title }));
+    const data = (await res.json()) as { documents: DocumentSummaryDto[] };
+    return data.documents.map((d) => ({ id: d.id, title: d.title, previewHidden: d.effectiveListPrivacy !== "visible" }));
   }, []);
   const paletteCommands = useCallback(
     () =>
@@ -1892,12 +1894,13 @@ export function Dashboard({ user, documents: initialDocuments, githubAvailable, 
                         </span>
                         {d.starred && <Star size={13} className="shrink-0 text-amber-500 md:hidden" fill="currentColor" aria-label="Starred" />}
                         <StorageBadge doc={d} />
+                        {d.effectiveListPrivacy !== "visible" && <PrivacyLock size={13} className="shrink-0 text-ink-3" aria-label="Preview hidden" />}
                       </span>
                       {d.snippet ? (
                         <span className="block truncate text-[13px] text-ink-3" data-testid="search-snippet">
                           <Highlight text={d.snippet} needle={trimmed} />
                         </span>
-                      ) : (
+                      ) : d.effectiveListPrivacy !== "visible" ? null : (
                         <span className="hidden truncate text-[13px] text-ink-3 md:block">{d.excerpt || "Empty document"}</span>
                       )}
                       <span className="flex items-center gap-1.5 text-xs text-ink-3 @min-[52rem]/library-list:hidden">
@@ -1937,6 +1940,7 @@ export function Dashboard({ user, documents: initialDocuments, githubAvailable, 
                       </button>
                     </MenuTrigger>
                     <MenuContent className="w-52">
+                      {d.role === "owner" && <ListPrivacyMenu id={d.id} value={d.listPrivacy} />}
                       <MenuItem icon={<FileText size={15} />} onSelect={() => router.push(`/d/${d.id}`)}>
                         Open
                       </MenuItem>
@@ -2154,9 +2158,12 @@ export function TrashView({
               >
                 <div className="mb-2 flex items-start justify-between gap-2">
                   <h3 className="line-clamp-2 break-words text-[15px] font-semibold leading-5 text-ink">{d.title}</h3>
-                  <StorageBadge doc={d} />
+                  <span className="flex items-center gap-2">
+                    {d.effectiveListPrivacy !== "visible" && <PrivacyLock size={13} className="text-ink-3" aria-label="Preview hidden" />}
+                    <StorageBadge doc={d} />
+                  </span>
                 </div>
-                <p className="line-clamp-3 flex-1 break-words text-[13px] leading-5 text-ink-3">{d.excerpt || "Empty document"}</p>
+                {d.effectiveListPrivacy === "visible" && <p className="line-clamp-3 flex-1 break-words text-[13px] leading-5 text-ink-3">{d.excerpt || "Empty document"}</p>}
                 <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-ink-4">
                   <span className="whitespace-nowrap">
                     {d.deletedAt ? <RelativeTime date={d.deletedAt} prefix="Trashed " /> : <RelativeTime date={d.updatedAt} prefix="Edited " />}

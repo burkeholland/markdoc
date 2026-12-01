@@ -24,6 +24,7 @@ const DOC: DocumentDto = {
   storage: "gist",
   linkAccess: "private",
   linkPreview: false,
+  listPrivacy: "visible",
   ownerId: "owner-auto-test",
   gistId: DESTINATION.gistId,
   gistFile: DESTINATION.filename,

@@ -123,6 +123,7 @@ function documentDto(id = "doc-current", title = "Current document"): DocumentDt
     storage: "local",
     linkAccess: "private",
     linkPreview: false,
+    listPrivacy: "visible",
     ownerId: "owner-current",
     gistId: null,
     gistFile: null,

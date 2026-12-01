@@ -5,6 +5,7 @@ import { Check, Folder, FolderPlus, Inbox, MoreVertical, Pencil, Share2, Trash2,
 import { ApiError, api, apiErrorText, type CollaboratorDto, type FolderDto } from "@/lib/api";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
+import { ListPrivacyMenu } from "@/components/list-privacy-menu";
 import { FOLDER_NAME_MAX } from "@/lib/folder-name";
 import { cn } from "@/lib/utils";
 import type { LinkAccess, Role } from "@/server/db/schema";
@@ -180,6 +181,7 @@ function sameFolders(a: readonly FolderDto[], b: readonly FolderDto[]): boolean 
       (folder, i) =>
         folder.id === b[i].id &&
         folder.name === b[i].name &&
+        folder.listPrivacy === b[i].listPrivacy &&
         folder.documentCount === b[i].documentCount &&
         folder.role === b[i].role &&
         folder.ownerId === b[i].ownerId &&
@@ -302,7 +304,7 @@ export function FolderRail({ state, unfiledCount, folderViewActive, onNavigate, 
           <span key={folder.id} className="group/folder relative block">
             <button
               type="button"
-              className={cn(sidebarRowClass(sameSelection(selection, folder.id), dropTarget === folder.id), "pr-10")}
+              className={sidebarRowClass(sameSelection(selection, folder.id), dropTarget === folder.id)}
               onClick={() => select(folder.id)}
               aria-current={sameSelection(selection, folder.id) ? "page" : undefined}
               data-testid="folder-chip"
@@ -310,7 +312,7 @@ export function FolderRail({ state, unfiledCount, folderViewActive, onNavigate, 
               {...dropProps(folder.id)}
             >
               <Folder size={16} className="shrink-0" />
-              <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+              <span className="min-w-0 flex-1 truncate group-focus-within/folder:mr-7 group-hover/folder:mr-7 max-md:mr-7">{folder.name}</span>
               <span className="text-xs text-ink-4 transition group-focus-within/folder:opacity-0 group-hover/folder:opacity-0 max-md:opacity-0">{folder.documentCount}</span>
             </button>
             <Menu>
@@ -324,8 +326,9 @@ export function FolderRail({ state, unfiledCount, folderViewActive, onNavigate, 
                   <MoreVertical size={14} />
                 </button>
               </MenuTrigger>
-              <MenuContent className="w-44">
+              <MenuContent className="w-64">
                 <MenuLabel>{folder.name}</MenuLabel>
+                <ListPrivacyMenu id={folder.id} value={folder.listPrivacy} folder />
                 <MenuItem icon={<Share2 size={14} />} onSelect={() => setSharing(folder)}>
                   Share…
                 </MenuItem>
