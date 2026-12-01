@@ -90,6 +90,11 @@ test.describe("folders", () => {
     const difference = async () => Math.abs((await countRight("folder-chip")) - (await countRight("folder-unfiled")));
 
     await expect.poll(difference).toBe(0);
+
+    const chip = page.getByTestId("folder-chip").first();
+    const labelRight = await chip.locator(":scope > span:nth-of-type(1)").evaluate((label) => label.getBoundingClientRect().right);
+    const menuLeft = await page.getByTestId("folder-menu").first().evaluate((menu) => menu.getBoundingClientRect().left);
+    expect(labelRight).toBeLessThanOrEqual(menuLeft);
   });
 
   test("does not offer the folder a document is already in", async () => {
