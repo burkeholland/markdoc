@@ -269,7 +269,9 @@ these:
    feed also serves the tarball of `6.15.3` when it is asked for `v6.15.3`,
    `06.15.3` or `6.15.3+x`, and neither `npm audit` nor `BLOCKED_DEPENDENCIES`
    recognises those spellings.
-3. Its `"resolved"` is, character for character,
+3. Its `"resolved"` is, character for character, either
+   `https://registry.npmjs.org/<name>/-/<base name>-<version>.tgz` (the public
+   npm registry) or
    `https://<host>/1es-public/_packaging/npm-public/npm/registry/<name>/-/<base name>-<version>.tgz`.
    `<name>` is the name the entry is judged by: its `"name"` field when it has
    one, as an alias does, otherwise the name in its path. `<base name>` is that
@@ -277,6 +279,10 @@ these:
    of the four hosts that serve the package feed without a login:
    `ms-feed-2.pkgs.visualstudio.com`, `ms-feed-12.pkgs.visualstudio.com`,
    `ms-feed-17.pkgs.visualstudio.com` and `ms-feed-25.pkgs.visualstudio.com`.
+   The committed lock uses the public registry form, which is what
+   `gh detour fix` writes: the feed holds new releases back for days, so a
+   lock that pins a security fix can name a tarball the feed does not have
+   yet, and the image build fetches each `"resolved"` exactly as written.
    The text is compared, never parsed as a URL. Another host, `http`, a user
    name, a port, a query, a fragment, an encoded character, another letter
    case, a dot segment, the right file name under another package's folder,

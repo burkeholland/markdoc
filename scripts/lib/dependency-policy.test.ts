@@ -38,6 +38,7 @@ afterEach(async () => {
 
 // One of the four hosts of the package feed, written out here so that the tests do not read the policy's own list.
 const FEED = "https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/";
+const NPMJS = "https://registry.npmjs.org/";
 
 // What npm writes in "resolved" for a registry package: a scope is part of the folder, not of the file name.
 function feedTarball(name: string, version: string, registry = FEED): string {
@@ -558,7 +559,26 @@ describe("locked tarballs (#2297)", () => {
   });
 
   it.each<[string, unknown]>([
-    ["the public npm registry", "https://registry.npmjs.org/some-package/-/some-package-1.2.3.tgz"],
+    ["another public registry", "https://registry.yarnpkg.com/some-package/-/some-package-1.2.3.tgz"],
+    ["the public npm registry over http", "http://registry.npmjs.org/some-package/-/some-package-1.2.3.tgz"],
+    ["the public npm registry with an upper-case host", "https://REGISTRY.NPMJS.ORG/some-package/-/some-package-1.2.3.tgz"],
+    ["the public npm registry without its subdomain", "https://npmjs.org/some-package/-/some-package-1.2.3.tgz"],
+    ["the public npm registry under www", "https://www.npmjs.org/some-package/-/some-package-1.2.3.tgz"],
+    ["the public npm registry's website", "https://www.npmjs.com/some-package/-/some-package-1.2.3.tgz"],
+    ["a host that only starts with the public npm registry", "https://registry.npmjs.org.example.com/some-package/-/some-package-1.2.3.tgz"],
+    ["the public npm registry as a folder of another host", "https://example.com/registry.npmjs.org/some-package/-/some-package-1.2.3.tgz"],
+    ["the public npm registry as the user name for another host", "https://registry.npmjs.org@example.com/some-package/-/some-package-1.2.3.tgz"],
+    ["the public npm registry with a user name", "https://user@registry.npmjs.org/some-package/-/some-package-1.2.3.tgz"],
+    ["the public npm registry with a port", "https://registry.npmjs.org:443/some-package/-/some-package-1.2.3.tgz"],
+    ["the public npm registry with the feed's path", "https://registry.npmjs.org/1es-public/_packaging/npm-public/npm/registry/some-package/-/some-package-1.2.3.tgz"],
+    ["the public npm registry with a query", `${NPMJS}some-package/-/some-package-1.2.3.tgz?download=1`],
+    ["the public npm registry with a fragment", `${NPMJS}some-package/-/some-package-1.2.2.tgz#/some-package/-/some-package-1.2.3.tgz`],
+    ["the public npm registry with a parent segment", `${NPMJS}other-package/../some-package/-/some-package-1.2.3.tgz`],
+    ["the public npm registry with an encoded letter", `${NPMJS}some-packag%65/-/some-package-1.2.3.tgz`],
+    ["the public npm registry with a double slash", `${NPMJS}/some-package/-/some-package-1.2.3.tgz`],
+    ["the public npm registry with another version", `${NPMJS}some-package/-/some-package-1.2.4.tgz`],
+    ["the public npm registry with the right file under another package", `${NPMJS}other-package/-/some-package-1.2.3.tgz`],
+    ["the public npm registry with the version with a v", `${NPMJS}some-package/-/some-package-v1.2.3.tgz`],
     ["another host with the feed's path", GOOD.replace("ms-feed-25.pkgs.visualstudio.com", "example.com")],
     ["a host that only starts with the feed's host", GOOD.replace(".com/", ".com.example.com/")],
     ["the feed's host as a folder of another host", GOOD.replace("https://", "https://example.com/")],
@@ -627,6 +647,23 @@ describe("locked tarballs (#2297)", () => {
   it.each([2, 12, 17, 25])("judges an entry from the feed host ms-feed-%i", (host) => {
     const registry = FEED.replace("ms-feed-25", `ms-feed-${host}`);
     expectJudged(rawLock({ "node_modules/some-package": { version: "1.2.3", resolved: feedTarball("some-package", "1.2.3", registry) } }));
+  });
+
+  it("judges an entry from the public npm registry, scoped or not", () => {
+    expectJudged(rawLock({ "node_modules/some-package": { version: "1.2.3", resolved: feedTarball("some-package", "1.2.3", NPMJS) } }));
+    expectJudged(rawLock({ "node_modules/@scope/some-package": { version: "1.2.3", resolved: `${NPMJS}@scope/some-package/-/some-package-1.2.3.tgz` } }));
+  });
+
+  it("refuses a blocked tarball from the public npm registry in a harmless folder", () => {
+    const { name, version } = BLOCKED_DEPENDENCIES[0];
+    expectRefused(rawLock({
+      "node_modules/harmless": { version, resolved: feedTarball(name, version, NPMJS) },
+    }), [`node_modules/harmless: ${NOT_THE_TARBALL}`]);
+  });
+
+  it("names the public npm registry in docs/vm-hosting.md", async () => {
+    const docs = await fs.readFile(new URL("../../docs/vm-hosting.md", import.meta.url), "utf8");
+    expect(docs).toContain("`https://registry.npmjs.org/<name>/-/<base name>-<version>.tgz`");
   });
 
   // ms-feed-1 to ms-feed-28 exist, but only these four serve the feed without a login. A host name that does not
@@ -807,8 +844,8 @@ describe("locked tarballs (#2297)", () => {
       ["there is no package one folder up", (entries) => { delete entries[bundler]; }, [core, tslib]],
       ["the package one folder up is not an object", (entries) => { (entries as Record<string, unknown>)[bundler] = "tslib"; }, [bundler, core, tslib]],
       ["the package one folder up has no resolved", (entries) => { delete entries[bundler].resolved; }, [bundler, core, tslib]],
-      ["the package one folder up is not from the feed", (entries) => {
-        entries[bundler].resolved = "https://registry.npmjs.org/@tailwindcss/oxide-wasm32-wasi/-/oxide-wasm32-wasi-4.3.3.tgz";
+      ["the package one folder up is not from an allowed registry", (entries) => {
+        entries[bundler].resolved = "https://registry.yarnpkg.com/@tailwindcss/oxide-wasm32-wasi/-/oxide-wasm32-wasi-4.3.3.tgz";
       }, [bundler, core, tslib]],
       ["the package one folder up has another version in resolved", (entries) => {
         entries[bundler].resolved = feedTarball("@tailwindcss/oxide-wasm32-wasi", "4.3.2");
@@ -823,9 +860,9 @@ describe("locked tarballs (#2297)", () => {
       expect(packageLockProblems(lock).map((problem) => problem.slice(0, problem.indexOf(": ")))).toEqual(refused);
     });
 
-    it("is refused with a resolved that is not the feed's, even when it is bundled", () => {
+    it("is refused with a resolved that is not an allowed registry's, even when it is bundled", () => {
       const entries = bundle();
-      entries[tslib].resolved = "https://registry.npmjs.org/tslib/-/tslib-2.8.1.tgz";
+      entries[tslib].resolved = "https://registry.yarnpkg.com/tslib/-/tslib-2.8.1.tgz";
       expectRefused(rawLock(entries), [`${tslib}: ${NOT_THE_TARBALL}`]);
     });
 

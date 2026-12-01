@@ -35,11 +35,15 @@ const PACKAGE_VERSION_PATTERN = /^[0-9a-z][0-9a-z.+_-]{0,127}$/i;
 // in a key that fits is one of the separators.
 const LOCK_FOLDER = "(?:@[0-9A-Za-z][0-9A-Za-z._-]*/)?(?!node_modules(?:/|$))[0-9A-Za-z][0-9A-Za-z._-]*";
 const LOCK_KEY_PATTERN = new RegExp(`^(?:node_modules/${LOCK_FOLDER}/)*node_modules/(${LOCK_FOLDER})$`);
-// The one place a locked tarball may come from: the registry of the package feed, on the four hosts that serve it
-// without a login. Every "resolved" this repository's lock ever held is on one of them. The list is code: no
-// environment variable, flag or option adds a host, and none turns the check in parsePackageLock off.
-const PACKAGE_FEED_REGISTRIES: readonly string[] = [2, 12, 17, 25].map((host) =>
-  `https://ms-feed-${host}.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/`);
+// The places a locked tarball may come from: the public npm registry, and the registry of the package feed on the
+// four hosts that serve it without a login. The image build fetches every "resolved" as written, and the feed holds
+// new releases back for days, so a lock written for the public registry keeps security fixes from waiting on it.
+// The list is code: no environment variable, flag or option adds a host, and none turns the check in
+// parsePackageLock off.
+const PACKAGE_FEED_REGISTRIES: readonly string[] = [
+  "https://registry.npmjs.org/",
+  ...[2, 12, 17, 25].map((host) => `https://ms-feed-${host}.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/`),
+];
 // A version written the one way the registry stores it: three numbers without leading zeros and an optional
 // prerelease, nothing else. The feed also answers for other spellings of a version ("v6.15.3", "06.15.3",
 // "6.15.3+x" all return the tarball of 6.15.3), which neither npm audit nor BLOCKED_DEPENDENCIES would recognise.
@@ -230,7 +234,7 @@ function validPackageVersion(value: unknown): value is string {
 
 // `npm ci` installs the tarball in "resolved" into the folder in the entry's path, whatever the entry's "name" and
 // "version" say, while npm audit and the lists below judge the entry by those two fields. So "resolved" must be,
-// character for character, the feed's address of the tarball of exactly that name and version. No URL is parsed:
+// character for character, an allowed registry's address of the tarball of exactly that name and version. No URL is parsed:
 // a query, a fragment, an encoded character, another letter case or a dot segment is simply another text.
 function isFeedTarball(resolved: unknown, name: string, version: string): boolean {
   const tarball = `${name}/-/${name.slice(name.indexOf("/") + 1)}-${version}.tgz`;
