@@ -1,17 +1,24 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+const { homeAuth } = vi.hoisted(() => ({ homeAuth: vi.fn(async (): Promise<{ user: { id: string } } | null> => null) }));
 vi.mock("@/auth", () => ({
-  auth: vi.fn(async () => null),
+  auth: homeAuth,
   githubConfigured: false,
 }));
 vi.mock("@/server/http", () => ({
   embeddedDocumentPath: vi.fn(async () => null),
 }));
 
-import HomePage from "./page";
+import HomePage, { generateMetadata } from "./page";
 
 describe("Landing heading outline", () => {
+  it("uses the rendered homepage identity to choose indexing", async () => {
+    expect(await generateMetadata()).toMatchObject({ robots: { index: true, follow: true } });
+    homeAuth.mockResolvedValueOnce({ user: { id: "signed-in" } });
+    expect(await generateMetadata()).toMatchObject({ robots: { index: false, follow: false } });
+  });
+
   it("keeps just the hero and product preview above a minimal footer", async () => {
     const markup = renderToStaticMarkup(await HomePage());
     const headings = [...markup.matchAll(/<h([1-6])\b[^>]*>(.*?)<\/h\1>/g)].map(([, level, text]) => [Number(level), text.replace(/<br\/>/g, " ")]);

@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures";
-import { createDocument, signIn } from "./helpers";
+import { encode } from "next-auth/jwt";
+import { createDocument, mintToken, signIn } from "./helpers";
 
 const BOT = { "user-agent": "Googlebot" };
 
@@ -57,8 +58,9 @@ test("transactional routes and documents are noindex without losing social cards
   expect((await owner.page.request.patch(`/api/documents/${id}`, { data: { linkAccess: "view" } })).ok()).toBeTruthy();
 
   const dashboard = await owner.page.request.get("/");
-  expect(dashboard.headers()["x-robots-tag"]).toContain("noindex");
-  expect(await dashboard.text()).not.toContain('type="application/ld+json"');
+  const dashboardHtml = await dashboard.text();
+  expect(dashboardHtml).toMatch(/<meta name="robots" content="noindex, nofollow"/);
+  expect(dashboardHtml).not.toContain('type="application/ld+json"');
 
   const editor = await owner.page.request.get(`/d/${id}`, { headers: BOT });
   expect(editor.headers()["x-robots-tag"]).toContain("noindex");
@@ -75,4 +77,46 @@ test("transactional routes and documents are noindex without losing social cards
   const sitemap = await request.get("/sitemap.xml");
   expect(await sitemap.text()).not.toContain(id);
   await owner.context.close();
+});
+
+test("stale sessions and revoked embed tokens leave the public homepage indexable", async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ baseURL });
+  const token = await encode({
+    token: { sub: "ghost" },
+    secret: "previous-secret-previous-secret-1",
+    salt: "authjs.session-token",
+  });
+  await context.addCookies([{ name: "authjs.session-token", value: token, url: baseURL!, httpOnly: true }]);
+  const stale = await context.request.get("/", { headers: BOT });
+  expect(stale.headers()["x-robots-tag"]).toBeUndefined();
+  expect(await stale.text()).toMatch(/<meta name="robots" content="index, follow"/);
+
+  const owner = await signIn(browser, "seo-embed-owner");
+  const id = await createDocument(owner.page, "# Embed");
+  const minted = await mintToken(owner.page, "SEO embed", { documentIds: [id] });
+  try {
+    const parentOrigin = "http://localhost:4749";
+    const handoff = await context.request.post("/api/embed/handoff", {
+      headers: { authorization: `Bearer ${minted.token}` },
+      data: { documentId: id, parentOrigin },
+    });
+    expect(handoff.status()).toBe(201);
+    const { url } = await handoff.json() as { url: string };
+    const embed = await context.request.get(url, {
+      headers: { "sec-fetch-dest": "iframe", referer: `${parentOrigin}/` },
+      maxRedirects: 0,
+    });
+    expect(embed.status()).toBe(302);
+    await minted.revoke();
+    const revoked = await context.request.get("/", { headers: BOT });
+    expect(revoked.ok()).toBeTruthy();
+    expect(revoked.headers()["x-robots-tag"]).toBeUndefined();
+    const html = await revoked.text();
+    expect(html).toMatch(/<meta name="robots" content="index, follow"/);
+    expect(html).toContain('type="application/ld+json"');
+  } finally {
+    await minted.revoke();
+    await context.close();
+    await owner.context.close();
+  }
 });

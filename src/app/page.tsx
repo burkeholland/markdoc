@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { cache } from "react";
 import { cookies } from "next/headers";
 import type { Metadata } from "next";
 import { auth, githubConfigured } from "@/auth";
@@ -15,17 +16,22 @@ const title = "Markdoc — Collaborative Markdown Editor for Teams and AI Agents
 const description = "Edit Markdown and a live preview together, review changes in real time, and publish to GitHub. Free while in preview.";
 const image = { url: "/brand/og.png", width: 1200, height: 630, alt: "Markdoc — Markdown, together." };
 
-export const metadata: Metadata = {
-  title: { absolute: title },
-  description,
-  alternates: { canonical: "/" },
-  robots: { index: true, follow: true },
-  openGraph: { type: "website", title, description, siteName: "Markdoc", url: "/", images: [image] },
-  twitter: { card: "summary_large_image", title, description, images: [image] },
-};
+const homeSession = cache(() => auth());
+
+export async function generateMetadata(): Promise<Metadata> {
+  const session = await homeSession();
+  return {
+    title: { absolute: title },
+    description,
+    alternates: { canonical: "/" },
+    robots: { index: !session?.user?.id, follow: !session?.user?.id },
+    openGraph: { type: "website", title, description, siteName: "Markdoc", url: "/", images: [image] },
+    twitter: { card: "summary_large_image", title, description, images: [image] },
+  };
+}
 
 export default async function HomePage() {
-  const session = await auth();
+  const session = await homeSession();
   const embedPath = await embeddedDocumentPath(session?.user?.id);
   if (embedPath) redirect(embedPath);
   if (session?.user?.id) {
