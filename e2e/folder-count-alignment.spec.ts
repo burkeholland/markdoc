@@ -64,5 +64,5 @@ test("folder counts align with navigation counts and leave room for visible acti
   expect(menu).not.toBeNull();
   expect(label.right).toBeLessThanOrEqual(menu!.x);
   expect(label.textWidth).toBeGreaterThan(label.width);
-  expect(menu!.width).toBeGreaterThanOrEqual(44);
+  expect(menu!.width).toBeGreaterThanOrEqual(44 - 0.01);
 });

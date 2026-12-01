@@ -144,3 +144,48 @@ test("folder policy covers later documents and moves, without changing sharing o
     expect.objectContaining({ id: document.id, title: "Hidden document", effectiveListPrivacy: "title", excerpt: "" }),
   ]));
 });
+
+test("moves refresh the visible list and active content search, and folder deletion preserves hiding in Trash", async ({ browser }) => {
+  const { page } = await signIn(browser, uniqueLogin("privacy-move"));
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  const response = await page.request.post("/api/folders", { data: { name: "Personal" } });
+  expect(response.ok()).toBeTruthy();
+  const { folder } = await response.json() as { folder: { id: string } };
+  expect((await page.request.patch(`/api/folders/${folder.id}`, { data: { listPrivacy: "title" } })).ok()).toBeTruthy();
+  const id = await createDocument(page, "# Travel appointment\n\nConfidential marmot details.\n", "Travel appointment");
+  await page.goto("/");
+  await waitForHydration(page);
+  const row = () => page.locator(`[data-testid="document-card"][href="/d/${id}"]`).locator("..");
+  const move = async (target: "move-to-folder" | "move-to-top-level") => {
+    await row().getByTestId("document-menu").click();
+    await page.getByTestId(target).click();
+  };
+  await expect(row()).toContainText("Confidential marmot details.");
+  await move("move-to-folder");
+  await expect(row().getByRole("heading")).toHaveText("Hidden document");
+  await expect(row()).not.toContainText("marmot");
+  await page.getByTestId("search").fill("marmot");
+  await expect(page.getByTestId("search-result")).toHaveCount(1);
+  await expect(row().getByRole("heading")).toHaveText("Hidden document");
+  await move("move-to-top-level");
+  await expect(row().getByRole("heading")).toHaveText("Travel appointment");
+  await expect(row().getByTestId("search-snippet")).toContainText("marmot");
+  await move("move-to-folder");
+  await expect(row().getByRole("heading")).toHaveText("Hidden document");
+  await expect(row().getByTestId("search-snippet")).toHaveCount(0);
+  if (process.env.PREVIEW_PRIVACY_SCREENSHOT_DIR) {
+    await page.screenshot({ path: path.join(process.env.PREVIEW_PRIVACY_SCREENSHOT_DIR, "preview-privacy-move-search-1600.png"), fullPage: true, animations: "disabled" });
+  }
+  await page.getByTestId("search").fill("");
+  await page.getByTestId("folder-chip").locator("..").getByTestId("folder-menu").click();
+  await page.getByRole("menuitem", { name: "Delete folder…" }).click();
+  await page.getByTestId("delete-folder-submit").click();
+  await expect(page.getByTestId("folder-chip")).toHaveCount(0);
+  await page.getByTestId("filter-trash").click();
+  await expect(page.getByTestId("trash-card")).toContainText("Hidden document");
+  await expect(page.getByTestId("trash-card")).not.toContainText("Travel appointment");
+  await expect(page.getByTestId("trash-card")).not.toContainText("marmot");
+  if (process.env.PREVIEW_PRIVACY_SCREENSHOT_DIR) {
+    await page.screenshot({ path: path.join(process.env.PREVIEW_PRIVACY_SCREENSHOT_DIR, "preview-privacy-deleted-folder-trash-1600.png"), fullPage: true, animations: "disabled" });
+  }
+});

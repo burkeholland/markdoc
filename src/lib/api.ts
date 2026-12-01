@@ -215,11 +215,11 @@ export const api = {
   },
   documents: {
     list: (opts: { starred?: boolean; trash?: boolean } = {}) =>
-      request<{ documents: DocumentSummaryDto[] }>(`/api/documents${opts.trash ? "?trash=1" : opts.starred ? "?starred=1" : ""}`),
+      request<{ documents: DocumentSummaryDto[] }>(`/api/documents${opts.trash ? "?trash=1" : opts.starred ? "?starred=1" : ""}`, { cache: "no-store" }),
     search: (q: string, init?: RequestInit) =>
       request<{ documents: SearchResultDto[]; query: string }>(
         `/api/documents?q=${encodeURIComponent(q)}`,
-        init,
+        { ...init, cache: "no-store" },
       ),
     create: (body: { title?: string; content?: string; template?: string } = {}) =>
       request<{ document: { id: string; title: string } }>("/api/documents", { method: "POST", body: JSON.stringify(body) }),

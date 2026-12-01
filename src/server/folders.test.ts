@@ -342,6 +342,30 @@ describe("moving documents", () => {
 });
 
 describe("deleting a folder", () => {
+  it.each(["preview", "title"] as const)("preserves inherited %s hiding for live and already-trashed documents", async (mode) => {
+    const folder = await newFolder(alice, `Deleted ${mode} privacy`);
+    await setFolderListPrivacy(folder, alice, mode);
+    const live = await createDocument({ ownerId: alice, title: "Hidden live appointment", content: "Confidential live details." });
+    const trashed = await createDocument({ ownerId: alice, title: "Hidden older appointment", content: "Confidential older details." });
+    const stricter = await newDoc(alice, "Locally hidden title");
+    await updateDocument(stricter, { listPrivacy: "title" });
+    await moveDocumentsToFolder([live.id, trashed.id, stricter], folder, alice);
+    await deleteDocument(trashed.id);
+
+    expect(await deleteFolder(folder, alice)).toBe(2);
+    expect(await getFolderForOwner(folder, alice)).toBeNull();
+    const summaries = await listTrashForUser({ id: alice, login: "alice" });
+    for (const document of [live, trashed]) {
+      expect(summaries.find((d) => d.id === document.id)).toMatchObject({
+        folderId: null, listPrivacy: mode, effectiveListPrivacy: mode, excerpt: "",
+        title: mode === "title" ? "Hidden document" : document.title,
+      });
+    }
+    expect(summaries.find((d) => d.id === stricter)).toMatchObject({
+      folderId: null, listPrivacy: "title", effectiveListPrivacy: "title", title: "Hidden document", excerpt: "",
+    });
+  });
+
   it("sends its documents to the trash and removes the folder", async () => {
     const folder = await newFolder(alice, "Doomed");
     const docs = [await newDoc(alice, "A"), await newDoc(alice, "B")];

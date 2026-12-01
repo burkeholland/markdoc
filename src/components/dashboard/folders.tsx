@@ -312,8 +312,8 @@ export function FolderRail({ state, unfiledCount, folderViewActive, onNavigate, 
               {...dropProps(folder.id)}
             >
               <Folder size={16} className="shrink-0" />
-              <span className="min-w-0 flex-1 truncate group-focus-within/folder:mr-7 group-hover/folder:mr-7 max-md:mr-7">{folder.name}</span>
-              <span className="text-xs text-ink-4 transition group-focus-within/folder:opacity-0 group-hover/folder:opacity-0 max-md:opacity-0">{folder.documentCount}</span>
+              <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+              <span className="min-w-6 shrink-0 text-right text-xs text-ink-4 transition max-md:min-w-9 group-focus-within/folder:opacity-0 group-hover/folder:opacity-0 max-md:opacity-0">{folder.documentCount}</span>
             </button>
             <Menu>
               <MenuTrigger asChild>

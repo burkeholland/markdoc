@@ -339,7 +339,13 @@ export async function deleteFolder(folderId: string, ownerId: string): Promise<n
       .from(schema.documents)
       .where(and(eq(schema.documents.folderId, folderId), isNull(schema.documents.deletedAt)));
     for (const row of rows) await deleteDocument(row.id);
-    await db.delete(schema.folders).where(and(eq(schema.folders.id, folderId), eq(schema.folders.ownerId, ownerId)));
+    await (db as NodePgDatabase<typeof schema>).transaction(async (tx) => {
+      await tx.select({ id: schema.folders.id }).from(schema.folders)
+        .where(and(eq(schema.folders.id, folderId), eq(schema.folders.ownerId, ownerId))).for("update");
+      // The FK clears folderId, including on already-trashed documents. Keep their inherited hiding.
+      await tx.update(schema.documents).set({ listPrivacy: effectiveListPrivacySql }).where(eq(schema.documents.folderId, folderId));
+      await tx.delete(schema.folders).where(and(eq(schema.folders.id, folderId), eq(schema.folders.ownerId, ownerId)));
+    });
     return rows.length;
   });
 }
