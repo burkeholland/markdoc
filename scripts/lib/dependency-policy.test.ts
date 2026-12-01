@@ -1092,6 +1092,13 @@ describe("locked tarballs (#2297)", () => {
     expect(cli.match(/type: "(?:string|boolean)"/g)).toHaveLength(3);
   });
 
+  it("keeps cross-spawn outside GHSA-ghv9-86vm-4v8m's affected versions", async () => {
+    const lock = JSON.parse(await fs.readFile(new URL("../../package-lock.json", import.meta.url), "utf8")) as {
+      packages: Record<string, { version?: string }>;
+    };
+    expect(lock.packages["node_modules/cross-spawn"]?.version).toMatch(/^7\.(?:[1-9]\d*)\.\d+$/);
+  });
+
   // The real lock, so that a pull request that changes package-lock.json finds out here and not at the next
   // release. The failure lists each refused entry with its reason.
   it("accepts every entry of this repository's package-lock.json", async () => {
