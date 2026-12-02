@@ -128,7 +128,8 @@ export function useEmbedBridge(options: EmbedBridgeOptions) {
   useLayoutEffect(() => {
     ref.current = options;
   });
-  const { enabled, documentId, parentOrigin } = options;
+  // A new collaboration session (after a role change) brings a new `subscribe`; the effect re-subscribes to it.
+  const { enabled, documentId, parentOrigin, subscribe } = options;
 
   useEffect(() => {
     if (!enabled || !parentOrigin || typeof window === "undefined" || window.parent === window) return;
@@ -198,7 +199,7 @@ export function useEmbedBridge(options: EmbedBridgeOptions) {
     };
 
     window.addEventListener("message", onMessage);
-    const unsubscribe = ref.current.subscribe(schedule);
+    const unsubscribe = subscribe(schedule);
     document.addEventListener("selectionchange", schedule);
     // Posted at once so the shell knows the editor is listening and can deliver queued commands.
     post();
@@ -208,5 +209,5 @@ export function useEmbedBridge(options: EmbedBridgeOptions) {
       document.removeEventListener("selectionchange", schedule);
       unsubscribe();
     };
-  }, [enabled, documentId, parentOrigin]);
+  }, [enabled, documentId, parentOrigin, subscribe]);
 }

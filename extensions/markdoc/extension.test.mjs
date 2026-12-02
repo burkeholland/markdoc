@@ -30,7 +30,9 @@ test("the tool guard limits only turns started from a Markdoc event", () => {
   guard.mark("Markdoc: now", { startsNow: true });
   assert.equal(denied("powershell"), true);
   guard.onUserMessage({ data: { content: "Something else" } });
-  assert.equal(denied("powershell"), false, "the person's next message lifts the guard");
+  assert.equal(denied("powershell"), true, "a message sent into the guarded turn does not lift the guard");
+  guard.onIdle();
+  assert.equal(denied("powershell"), false, "the end of the turn lifts it");
   guard.onUserMessage({ data: { content: `markdocTurn: ${marker}` } });
   assert.equal(denied("powershell"), false, "a marker works once");
 });

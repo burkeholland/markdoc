@@ -183,7 +183,7 @@ export function markdocTurnAllowsTool(name) {
 /**
  * Tracks which turns this extension started so the tool guard applies to them alone. Joining the session with
  * `availableTools` would filter the person's own turns too; instead each pushed prompt carries a one-time marker, and
- * the guard is on only while the turn that delivered a marked prompt runs.
+ * the guard is on from the marked prompt until the session goes idle.
  */
 export function createTurnGuard() {
   const pending = new Map();
@@ -212,7 +212,8 @@ export function createTurnGuard() {
           return;
         }
       }
-      guarded = false;
+      // A message the person sends into a running guarded turn joins that turn, so it must not lift the guard;
+      // only the end of the turn does.
     },
     onIdle() {
       guarded = false;

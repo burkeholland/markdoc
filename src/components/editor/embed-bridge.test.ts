@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from "vitest";
+import { renderHook } from "@testing-library/react";
 import type { HeadingInfo } from "@/editor/markdown/parse";
-import { buildViewState, findHeading, isTrustedParentMessage, parseNavigateCommand, SELECTION_TEXT_LIMIT } from "./embed-bridge";
+import { buildViewState, findHeading, isTrustedParentMessage, parseNavigateCommand, SELECTION_TEXT_LIMIT, useEmbedBridge, type EmbedBridgeOptions } from "./embed-bridge";
 
 const headings: HeadingInfo[] = [
   { level: 1, text: "Launch plan", from: 0, line: 1, id: "launch-plan" },
@@ -51,5 +53,34 @@ describe("embed bridge", () => {
     expect(findHeading(headings, "open-questions")?.from).toBe(40);
     expect(findHeading(headings, "## open questions")?.from).toBe(40);
     expect(findHeading(headings, "Missing")).toBeNull();
+  });
+
+  it("follows a new collaboration session after a role change", () => {
+    const parent = { postMessage: vi.fn() };
+    const realParent = Object.getOwnPropertyDescriptor(window, "parent");
+    Object.defineProperty(window, "parent", { configurable: true, value: parent });
+    try {
+      const first = vi.fn(() => () => {});
+      const second = vi.fn(() => () => {});
+      const base: EmbedBridgeOptions = {
+        enabled: true,
+        documentId: "doc-1",
+        parentOrigin: "https://shell.invalid",
+        read: () => ({ headings, cursor: 0, selection: null, sourceLength: 100 }),
+        sliceSource: () => "",
+        subscribe: first,
+        revealHeading: () => {},
+        revealRange: () => {},
+        showComments: () => true,
+      };
+      const { rerender, unmount } = renderHook((options: EmbedBridgeOptions) => useEmbedBridge(options), { initialProps: base });
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(parent.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "markdoc:view-state", documentId: "doc-1" }), "https://shell.invalid");
+      rerender({ ...base, subscribe: second });
+      expect(second).toHaveBeenCalledTimes(1);
+      unmount();
+    } finally {
+      if (realParent) Object.defineProperty(window, "parent", realParent);
+    }
   });
 });
