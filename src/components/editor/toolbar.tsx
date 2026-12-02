@@ -411,13 +411,13 @@ export const Toolbar = memo(function Toolbar({
             e.preventDefault();
             if (close === "editor") actions.focus();
           }}>
-            <MenuItem icon={<Strikethrough size={16} />} shortcut={shortcut("Mod-Shift-X")} onSelect={pickMore("edit", () => actions.toggleMark("strike"))}>Strikethrough</MenuItem>
-            <MenuItem icon={<Code size={16} />} shortcut={shortcut("Mod-`")} onSelect={pickMore("edit", () => actions.toggleMark("code"))}>Inline code</MenuItem>
-            <MenuItem icon={<SquareCode size={16} />} shortcut={shortcut("Mod-Alt-C")} onSelect={pickMore("edit", () => actions.toggleCodeBlock())}>Code block</MenuItem>
+            <MenuItem icon={<Strikethrough size={16} />} checked={format.strike} shortcut={shortcut("Mod-Shift-X")} onSelect={pickMore("edit", () => actions.toggleMark("strike"))}>Strikethrough</MenuItem>
+            <MenuItem icon={<Code size={16} />} checked={format.code} shortcut={shortcut("Mod-`")} onSelect={pickMore("edit", () => actions.toggleMark("code"))}>Inline code</MenuItem>
+            <MenuItem icon={<SquareCode size={16} />} checked={format.codeBlock} shortcut={shortcut("Mod-Alt-C")} onSelect={pickMore("edit", () => actions.toggleCodeBlock())}>Code block</MenuItem>
             <MenuSeparator />
-            <MenuItem icon={<ListOrdered size={16} />} onSelect={pickMore("edit", () => actions.toggleList("ordered"))}>Numbered list</MenuItem>
-            <MenuItem icon={<ListChecks size={16} />} onSelect={pickMore("edit", () => actions.toggleList("task"))}>Task list</MenuItem>
-            <MenuItem icon={<Quote size={16} />} onSelect={pickMore("edit", () => actions.toggleQuote())}>Quote</MenuItem>
+            <MenuItem icon={<ListOrdered size={16} />} checked={format.ordered} onSelect={pickMore("edit", () => actions.toggleList("ordered"))}>Numbered list</MenuItem>
+            <MenuItem icon={<ListChecks size={16} />} checked={format.task} onSelect={pickMore("edit", () => actions.toggleList("task"))}>Task list</MenuItem>
+            <MenuItem icon={<Quote size={16} />} checked={format.quote} onSelect={pickMore("edit", () => actions.toggleQuote())}>Quote</MenuItem>
             <MenuItem icon={<Minus size={16} />} onSelect={pickMore("edit", () => actions.horizontalRule())}>Horizontal rule</MenuItem>
             <MenuSeparator />
             <MenuItem icon={<ImageIcon size={16} />} onSelect={pickDialog(onImage)}>Image</MenuItem>

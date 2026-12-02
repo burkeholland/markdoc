@@ -111,6 +111,8 @@ export function findHeading(headings: HeadingInfo[], query: string): HeadingInfo
 
 export interface EmbedBridgeOptions {
   enabled: boolean;
+  /** True once the document content has loaded; navigation against an empty document would fail. */
+  ready: boolean;
   documentId: string;
   parentOrigin: string | null | undefined;
   /** Current view facts, read on demand so posting does not re-render the editor. */
@@ -129,10 +131,11 @@ export function useEmbedBridge(options: EmbedBridgeOptions) {
     ref.current = options;
   });
   // A new collaboration session (after a role change) brings a new `subscribe`; the effect re-subscribes to it.
-  const { enabled, documentId, parentOrigin, subscribe } = options;
+  const { enabled, ready, documentId, parentOrigin, subscribe } = options;
 
   useEffect(() => {
-    if (!enabled || !parentOrigin || typeof window === "undefined" || window.parent === window) return;
+    // Until the document has loaded, the frame stays silent so the shell keeps navigation queued.
+    if (!enabled || !ready || !parentOrigin || typeof window === "undefined" || window.parent === window) return;
     const parent = window.parent;
     let last = "";
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -209,5 +212,5 @@ export function useEmbedBridge(options: EmbedBridgeOptions) {
       document.removeEventListener("selectionchange", schedule);
       unsubscribe();
     };
-  }, [enabled, documentId, parentOrigin, subscribe]);
+  }, [enabled, ready, documentId, parentOrigin, subscribe]);
 }

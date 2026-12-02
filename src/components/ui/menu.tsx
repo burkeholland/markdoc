@@ -32,9 +32,18 @@ export function MenuContent({ className, children, ...props }: React.ComponentPr
   );
 }
 
-export function MenuItem({ className, icon, shortcut, children, ...props }: React.ComponentProps<typeof RadixDropdown.Item> & { icon?: React.ReactNode; shortcut?: string }) {
+export function MenuItem({
+  className,
+  icon,
+  shortcut,
+  checked,
+  children,
+  ...props
+}: React.ComponentProps<typeof RadixDropdown.Item> & { icon?: React.ReactNode; shortcut?: string; checked?: boolean }) {
+  // `checked` turns a command into a toggle that reports its on/off state, like a pressed toolbar button.
+  const toggle = checked === undefined ? {} : { role: "menuitemcheckbox", "aria-checked": checked, "data-state": checked ? "checked" : "unchecked" };
   return (
-    <RadixDropdown.Item className={cn("menu-item", className)} {...props}>
+    <RadixDropdown.Item className={cn("menu-item", className)} {...props} {...toggle}>
       {icon && <span className="flex h-4 w-4 items-center justify-center text-ink-3">{icon}</span>}
       <span className="flex-1">{children}</span>
       {shortcut && <span className="ml-4 text-xs text-ink-4">{shortcut}</span>}

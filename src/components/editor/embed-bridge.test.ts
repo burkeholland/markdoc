@@ -55,7 +55,7 @@ describe("embed bridge", () => {
     expect(findHeading(headings, "Missing")).toBeNull();
   });
 
-  it("follows a new collaboration session after a role change", () => {
+  it("waits for the document to load, then follows a new collaboration session after a role change", () => {
     const parent = { postMessage: vi.fn() };
     const realParent = Object.getOwnPropertyDescriptor(window, "parent");
     Object.defineProperty(window, "parent", { configurable: true, value: parent });
@@ -64,6 +64,7 @@ describe("embed bridge", () => {
       const second = vi.fn(() => () => {});
       const base: EmbedBridgeOptions = {
         enabled: true,
+        ready: false,
         documentId: "doc-1",
         parentOrigin: "https://shell.invalid",
         read: () => ({ headings, cursor: 0, selection: null, sourceLength: 100 }),
@@ -74,9 +75,11 @@ describe("embed bridge", () => {
         showComments: () => true,
       };
       const { rerender, unmount } = renderHook((options: EmbedBridgeOptions) => useEmbedBridge(options), { initialProps: base });
+      expect(parent.postMessage).not.toHaveBeenCalled();
+      rerender({ ...base, ready: true });
       expect(first).toHaveBeenCalledTimes(1);
       expect(parent.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "markdoc:view-state", documentId: "doc-1" }), "https://shell.invalid");
-      rerender({ ...base, subscribe: second });
+      rerender({ ...base, ready: true, subscribe: second });
       expect(second).toHaveBeenCalledTimes(1);
       unmount();
     } finally {

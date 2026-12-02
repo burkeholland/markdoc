@@ -255,6 +255,7 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
     assert.equal(commandPage.commands.length, 1);
     assert.deepEqual(commandPage.commands[0].payload, { action: "heading", heading: "Goals" });
     assert.equal(commandPage.commands[0].revision, state.revision);
+    assert(commandPage.commands[0].ttlMs > 0 && commandPage.commands[0].ttlMs <= 8_000, "the shell learns how long the command stays valid");
     assert.equal((await postShell("/result", { type: "markdoc:navigate-result", id: commandPage.commands[0].id, ok: true, heading: { id: "goals" }, revision: state.revision }, { Origin: "http://evil.invalid" })).status, 403);
     assert.equal((await postShell("/result", { type: "markdoc:navigate-result", id: commandPage.commands[0].id, ok: true, heading: { id: "goals" }, revision: state.revision })).status, 204);
     assert.deepEqual(await jump, { heading: { id: "goals" } });

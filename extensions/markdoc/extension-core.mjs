@@ -378,7 +378,9 @@ function shellHtml(entry) {
     }).catch((error) => console.error("Markdoc canvas relay failed", error));
     // A command runs only in a frame showing the document it was issued for: after a document switch the old frame
     // may still be ready until the next state poll reloads it.
+    // The server gives up on a command after its timeout, so the shell drops it then too rather than run it late.
     const deliver = (command) => {
+      if (Date.now() >= command.expiresAt) return;
       if (!frameReady || command.revision !== revision) {
         queued.push(command);
         return;
@@ -419,7 +421,8 @@ function shellHtml(entry) {
           const response = await fetch(base + "/commands", { cache: "no-store" });
           if (!response.ok) throw new Error("HTTP " + response.status);
           const page = await response.json();
-          for (const command of page.commands ?? []) deliver(command);
+          const received = Date.now();
+          for (const command of page.commands ?? []) deliver({ ...command, expiresAt: received + command.ttlMs });
         } catch (error) {
           await new Promise((resolve) => setTimeout(resolve, 1000));
         }
@@ -495,7 +498,7 @@ function trustedShellPost(req, entry) {
 }
 
 function takeCommands(entry) {
-  return entry.commands.splice(0).map(({ id, payload, revision }) => ({ id, payload, revision }));
+  return entry.commands.splice(0).map(({ id, payload, revision, deadline }) => ({ id, payload, revision, ttlMs: Math.max(0, deadline - Date.now()) }));
 }
 
 function waitForCommands(entry, req) {
@@ -532,7 +535,7 @@ function sendCanvasCommand(entry, payload) {
       reject(new Error("The Markdoc canvas did not respond; make sure its panel is open and the document has loaded"));
     }, COMMAND_TIMEOUT_MS);
     entry.pendingCommands.set(id, { resolve, reject, timer, revision: entry.revision });
-    entry.commands.push({ id, payload, revision: entry.revision });
+    entry.commands.push({ id, payload, revision: entry.revision, deadline: Date.now() + COMMAND_TIMEOUT_MS });
     for (const wake of [...entry.commandWaiters]) wake();
   });
 }

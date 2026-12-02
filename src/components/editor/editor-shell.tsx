@@ -2797,13 +2797,13 @@ export function EditorShell({
 
   // Agent requests are made from comments (mention an agent, T2 #379); results come back through the
   // shared document (meta.agentRequests, mirrored by the server) so the presence stack and toast are realtime.
-  const quietCommentsOpenRef = useRef(false);
+  const [quietCommentsOpen, setQuietCommentsOpen] = useState(false);
   const [commentsFocus, setCommentsFocus] = useState<{ tab: "open" | "resolved" | "suggestions"; nonce: number } | null>(null);
   // A focus request only applies to the panel it opened; once the panel closes, a later reopen picks
   // its own landing tab (Suggestions in Suggesting mode, #117) instead of replaying the stale request.
   useEffect(() => {
     if (sidePanel === "comments") return;
-    quietCommentsOpenRef.current = false;
+    setQuietCommentsOpen(false);
     setCommentsFocus(null);
     setDocumentComposer(null);
     setFocusCommentsOnOpen(false);
@@ -2857,8 +2857,10 @@ export function EditorShell({
     [session],
   );
 
+  const embedReady = useSessionValue(session, (s) => s.localLoaded || s.synced);
   useEmbedBridge({
     enabled: embed,
+    ready: embedReady,
     documentId: initialDoc.id,
     parentOrigin: embedParentOrigin,
     read: () => ({
@@ -2882,13 +2884,12 @@ export function EditorShell({
     },
     showComments: (tab, threadId) => {
       // On a phone-width canvas the panel is a modal sheet; opened by the agent, it must not pull focus into the frame.
-      const wasQuiet = quietCommentsOpenRef.current;
-      quietCommentsOpenRef.current = true;
       if (threadId) {
         const found = activateRef(threadId);
-        if (!found) quietCommentsOpenRef.current = wasQuiet;
+        if (found) setQuietCommentsOpen(true);
         return found;
       }
+      setQuietCommentsOpen(true);
       setSidePanel("comments");
       if (tab) setCommentsFocus({ tab, nonce: Date.now() });
       return true;
@@ -3374,6 +3375,7 @@ export function EditorShell({
         focusTab={commentsFocus}
         documentComposer={documentComposer}
         focusOnMount={focusCommentsOnOpen}
+        quietMount={quietCommentsOpen}
         onToast={toast}
       />
     ) : sidePanel === "versions" ? (
@@ -3610,7 +3612,7 @@ export function EditorShell({
                     data-testid="sheet"
                     data-panel={sidePanel}
                     onOpenAutoFocus={(event) => {
-                      if (sidePanel === "comments" && quietCommentsOpenRef.current) event.preventDefault();
+                      if (sidePanel === "comments" && quietCommentsOpen) event.preventDefault();
                     }}
                     onCloseAutoFocus={sidePanel === "comments" ? (event) => event.preventDefault() : returnLayerFocus}
                   >

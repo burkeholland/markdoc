@@ -129,7 +129,7 @@ describe("Toolbar fold in a narrow canvas (#2637)", () => {
 
   it("keeps the common buttons and moves the rest into More formatting at 600 px", async () => {
     stubWidth(600);
-    const t = setup({ foldOverflow: true });
+    const t = setup({ foldOverflow: true, format: { ...EMPTY_FORMAT, quote: true } });
     for (const name of ["Bold", "Italic", "Link", "Bulleted list", "More formatting", "Add comment"]) expect(button(name)).toBeInTheDocument();
     for (const name of ["Strikethrough", "Inline code", "Numbered list", "Table", "Undo", "Redo"]) expect(screen.queryByRole("button", { name })).toBeNull();
     expect(screen.getByTestId("tb-comment")).not.toHaveTextContent("Comment");
@@ -137,7 +137,9 @@ describe("Toolbar fold in a narrow canvas (#2637)", () => {
     await userEvent.click(button("More formatting"));
     const menu = await screen.findByTestId("tb-more-menu");
     expect(menu).toHaveTextContent("Table");
-    await userEvent.click(screen.getByRole("menuitem", { name: /Numbered list/ }));
+    expect(screen.getByRole("menuitemcheckbox", { name: /Quote/ })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("menuitemcheckbox", { name: /Strikethrough/ })).toHaveAttribute("aria-checked", "false");
+    await userEvent.click(screen.getByRole("menuitemcheckbox", { name: /Numbered list/ }));
     expect(t.actions.toggleList).toHaveBeenCalledExactlyOnceWith("ordered");
     await waitFor(() => expect(t.actions.focus).toHaveBeenCalled());
 
