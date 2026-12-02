@@ -91,6 +91,15 @@ describe("AgentSetup", () => {
     expect(screen.queryByTestId("agent-create-key")).toBeNull();
   });
 
+  it("offers the two Copilot app canvas settings for the same scoped key (#2637)", async () => {
+    render(<Harness doc={DOC} />);
+    createKey();
+    await screen.findByTestId("agent-setup-snippet");
+    expect(screen.getByTestId("agent-setup-canvas-url")).toHaveTextContent(new RegExp(`^${ORIGIN}$`));
+    expect(screen.getByTestId("agent-setup-canvas-token")).toHaveTextContent(new RegExp(`^${SECRET}$`));
+    expect(server.creates).toEqual([{ name: "AI agent", expiresInDays: 90, scope: "comment", documentIds: ["doc1"] }]);
+  });
+
   it("preserves the new config until the token list refreshes, then clears it if the key disappears", async () => {
     const reload = vi.fn(async () => {});
     const initialTokens: ApiTokenDto[] = [];
@@ -240,8 +249,8 @@ describe("AgentSetup", () => {
     createKey();
     await screen.findByTestId("agent-setup-snippet");
     expect(screen.getByTestId("agent-connection")).toHaveAttribute("role", "status");
-    // Once in the config, once in the Authorization field for form-based clients.
-    expect(document.body.textContent?.split(SECRET).length).toBe(3);
+    // Once in the config, once in the Authorization field for form-based clients, once as the canvas's MARKDOC_TOKEN.
+    expect(document.body.textContent?.split(SECRET).length).toBe(4);
   });
 
   it("sends one request for a double click", async () => {

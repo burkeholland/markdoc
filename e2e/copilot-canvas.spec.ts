@@ -6,6 +6,14 @@ const extensionModule = "../extensions/markdoc/extension-core.mjs";
 interface TestCanvas {
   open(context: { instanceId: string; input: { id: string } }): Promise<{ url: string }>;
   onClose(context: { instanceId: string }): Promise<void>;
+  actions: { name: string; handler: (context: { instanceId: string; input: Record<string, unknown> }) => unknown }[];
+}
+
+const SOURCE = "# Canvas\n\nEdit this document with Copilot.\n\n## Goals\n\nShip the bridge.\n";
+
+/** `frame-ancestors x; frame-src a b` → { "frame-ancestors": ["x"], "frame-src": ["a", "b"] }. */
+function directives(header: string | undefined): Record<string, string[]> {
+  return Object.fromEntries((header ?? "").split(";").map((part) => part.trim().split(/\s+/)).filter((part) => part[0]).map(([name, ...values]) => [name, values]));
 }
 
 test("the loopback canvas spends a token handoff and frames the editor without dashboard chrome", async ({ browser }) => {
@@ -15,7 +23,7 @@ test("the loopback canvas spends a token handoff and frames the editor without d
   let minted: MintedToken | undefined;
   try {
     const { startMarkdocExtension } = await import(extensionModule);
-    const documentId = await createDocument(owner.page, "# Canvas\n\nEdit this document with Copilot.\n", "Canvas document");
+    const documentId = await createDocument(owner.page, SOURCE, "Canvas document");
     minted = await mintToken(owner.page, "Copilot app", { scope: "full", documentIds: [documentId] });
     const token = minted.token;
     const handlers = new Map<string, () => void>();
@@ -76,8 +84,13 @@ test("the loopback canvas spends a token handoff and frames the editor without d
     expect(cookies.some((cookie) => cookie.name === "authjs.session-token")).toBe(false);
     // Since de84c79 the proxy scopes the frame-ancestors policy to the embedded document URL (`?embed=1`).
     const documentResponse = await embeddedFrame!.goto(`${appOrigin}/d/${documentId}?embed=1`);
-    // #2317: the embedded editor may frame the link card hosts, like any editor, and nothing else.
-    expect(documentResponse?.headers()["content-security-policy"]).toBe(`frame-ancestors ${new URL(opened.url).origin}; frame-src https://www.youtube-nocookie.com https://platform.twitter.com`);
+    // Only the canvas shell may frame the document; it may frame the link card hosts (#2317) and play its own media, like any editor.
+    const policy = directives(documentResponse?.headers()["content-security-policy"]);
+    expect(Object.keys(policy).sort()).toEqual(["frame-ancestors", "frame-src", "media-src"]);
+    expect(policy["frame-ancestors"]).toEqual([new URL(opened.url).origin]);
+    expect(policy["frame-src"]).toEqual(expect.arrayContaining(["https://www.youtube-nocookie.com", "https://platform.twitter.com"]));
+    expect(policy["frame-src"]).not.toContain("'self'");
+    expect(policy["media-src"]).toEqual(["'self'", "blob:"]);
     await expect(editor.getByTestId("header")).toHaveAttribute("data-embed", "true");
     await expect(editor.getByTestId("storage-indicator")).toBeDisabled();
     // The editors mount on the client, so once they are visible the freshly navigated frame is hydrated and clicks land.
@@ -111,6 +124,51 @@ test("the loopback canvas spends a token handoff and frames the editor without d
     await expect(popover.getByTestId("presence-request-cancel")).toBeVisible();
     await expect(stack.getByTestId("presence-waiting")).toHaveCount(0);
     await expect(popover.getByTestId("connect-agent")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    // #2637: the editor reports where the user is to the shell, and the agent can move the view.
+    const action = (name: string, input: Record<string, unknown> = {}) =>
+      Promise.resolve(canvas!.actions.find((item) => item.name === name)!.handler({ instanceId: "e2e-canvas", input }));
+    type ViewState = { available: boolean; documentId?: string; heading?: { text: string } | null; selection?: { from: number; to: number; text: string } | null };
+    await expect.poll(async () => ((await action("get_view_state")) as ViewState).available).toBe(true);
+    expect(await action("jump_to_heading", { heading: "goals" })).toMatchObject({ heading: { text: "Goals" } });
+    await expect.poll(async () => ((await action("get_view_state")) as ViewState).heading?.text).toBe("Goals");
+    const from = SOURCE.indexOf("Ship the bridge");
+    await action("reveal_range", { from, to: from + "Ship the bridge".length, select: true });
+    await expect.poll(async () => ((await action("get_view_state")) as ViewState).selection?.text).toBe("Ship the bridge");
+    const view = (await action("get_view_state")) as ViewState & Record<string, unknown>;
+    expect(view.documentId).toBe(documentId);
+    expect(JSON.stringify(view)).not.toContain("Edit this document with Copilot");
+    await expect(action("jump_to_heading", { heading: "Nowhere" })).rejects.toThrow(/heading/i);
+    await editor.getByTestId("comments-toggle").click();
+    await expect(editor.getByTestId("comments-panel")).toHaveCount(0);
+    await action("show_comments");
+    await expect(editor.getByTestId("comments-panel")).toBeVisible();
+    await editor.getByTestId("comments-toggle").click();
+
+    // A narrow side panel keeps every control on screen: mode and presence stay visible, the rest folds into one menu.
+    for (const width of [900, 600, 500, 400]) {
+      await page.setViewportSize({ width, height: 800 });
+      const toolbar = editor.getByTestId("toolbar");
+      if (width <= 600) {
+        await expect(editor.getByTestId("tb-more")).toBeVisible();
+        await expect(editor.getByTestId("embed-status")).toBeVisible();
+      } else {
+        await expect(editor.getByTestId("tb-more")).toHaveCount(0);
+      }
+      await expect(editor.getByTestId("mode-switcher")).toBeVisible();
+      await expect(editor.getByTestId("presence")).toBeVisible();
+      await expect(editor.getByTestId("tb-comment")).toBeVisible();
+      expect(await toolbar.evaluate((el) => el.scrollWidth - el.clientWidth), `toolbar fits at ${width}px`).toBeLessThanOrEqual(1);
+      const header = await editor.getByTestId("header").evaluate((el) => el.scrollWidth - el.clientWidth);
+      expect(header, `header fits at ${width}px`).toBeLessThanOrEqual(1);
+      await page.screenshot({ path: test.info().outputPath(`canvas-${width}.png`) });
+    }
+    await editor.getByTestId("tb-more").click();
+    await expect(editor.getByTestId("tb-more-menu")).toBeVisible();
+    await expect(editor.getByRole("menuitem", { name: /Table/ })).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath("canvas-400-menu.png") });
+    await page.keyboard.press("Escape");
   } finally {
     await canvas?.onClose({ instanceId: "e2e-canvas" });
     // After the extension has let go of the document: revoking disconnects the token's collab sessions.

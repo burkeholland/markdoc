@@ -32,11 +32,16 @@ import {
   SquarePlay,
   Video,
   MessageSquarePlus,
+  MoreHorizontal,
 } from "lucide-react";
 import type { CollabSession } from "@/editor/collab/session";
 import type { EditorActions, FormatState } from "./actions";
-import { Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuTrigger, Tip } from "@/components/ui/primitives";
+import { Menu, MenuContent, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger, Tip } from "@/components/ui/primitives";
 import { cn, shortcut } from "@/lib/utils";
+import { useMediaQuery } from "@/lib/viewport-hooks";
+
+/** Panel width at or below which an embedded toolbar folds its less-used buttons into "More formatting". */
+export const TOOLBAR_FOLD_MAX = 600;
 import { rovingIndex } from "@/lib/a11y";
 import { shallowEqual, useSessionValue } from "./use-session";
 import { TOOLBAR_BOX } from "./chrome-classes";
@@ -120,6 +125,7 @@ export const Toolbar = memo(function Toolbar({
   onVideo,
   onCard,
   onTable,
+  foldOverflow = false,
 }: {
   session: CollabSession;
   actions: EditorActions;
@@ -130,6 +136,11 @@ export const Toolbar = memo(function Toolbar({
   /** Opens "Video or post from a link" (#2317). */
   onCard: () => void;
   onTable: () => void;
+  /**
+   * In a narrow side panel (the Copilot app canvas), keep the common buttons and move the rest into one menu
+   * instead of scrolling them off screen.
+   */
+  foldOverflow?: boolean;
 }) {
   const { canEdit, canUndo, canRedo, canCreateComment } = useSessionValue(
     session,
@@ -142,6 +153,8 @@ export const Toolbar = memo(function Toolbar({
     shallowEqual,
   );
   const dis = !canEdit;
+  const narrow = useMediaQuery(`(max-width: ${TOOLBAR_FOLD_MAX}px)`);
+  const folded = foldOverflow && narrow;
 
   // Permissions are read from the session at click time, so a click that lands between a role change
   // and the re-render that disables the button does nothing.
@@ -159,6 +172,11 @@ export const Toolbar = memo(function Toolbar({
   };
   const run = (permission: Permission, action: () => void) => () => {
     if (allowed(permission)) action();
+  };
+  const moreFocusEditor = useRef(false);
+  const pickMore = (permission: Permission, action: () => void) => () => {
+    moreFocusEditor.current = true;
+    run(permission, action)();
   };
 
   // Roving tabindex: the toolbar is one tab stop. ←/→ (wrapping) and Home/End move between the enabled
@@ -310,76 +328,135 @@ export const Toolbar = memo(function Toolbar({
         <ToolButton label="Italic" keys="Mod-I" active={format.em} disabled={dis} onClick={run("edit", () => actions.toggleMark("em"))} testId="tb-italic">
           <Italic size={18} />
         </ToolButton>
-        <ToolButton label="Strikethrough" keys="Mod-Shift-X" active={format.strike} disabled={dis} onClick={run("edit", () => actions.toggleMark("strike"))}>
-          <Strikethrough size={18} />
-        </ToolButton>
+        {!folded && (
+          <ToolButton label="Strikethrough" keys="Mod-Shift-X" active={format.strike} disabled={dis} onClick={run("edit", () => actions.toggleMark("strike"))}>
+            <Strikethrough size={18} />
+          </ToolButton>
+        )}
       </Group>
       <Divider />
       <Group>
         <ToolButton label="Link" keys="Mod-K" active={format.link} disabled={dis} onClick={run("edit", () => actions.openLinkDialog())} testId="tb-link">
           <LinkIcon size={18} />
         </ToolButton>
-        <ToolButton label="Inline code" keys="Mod-`" active={format.code} disabled={dis} onClick={run("edit", () => actions.toggleMark("code"))} testId="tb-code">
-          <Code size={18} />
-        </ToolButton>
-        <ToolButton label="Code block" keys="Mod-Alt-C" active={format.codeBlock} disabled={dis} onClick={run("edit", () => actions.toggleCodeBlock())}>
-          <SquareCode size={18} />
-        </ToolButton>
+        {!folded && (
+          <>
+            <ToolButton label="Inline code" keys="Mod-`" active={format.code} disabled={dis} onClick={run("edit", () => actions.toggleMark("code"))} testId="tb-code">
+              <Code size={18} />
+            </ToolButton>
+            <ToolButton label="Code block" keys="Mod-Alt-C" active={format.codeBlock} disabled={dis} onClick={run("edit", () => actions.toggleCodeBlock())}>
+              <SquareCode size={18} />
+            </ToolButton>
+          </>
+        )}
       </Group>
       <Divider />
       <Group>
         <ToolButton label="Bulleted list" keys="Mod-Shift-8" active={format.bullet} disabled={dis} onClick={run("edit", () => actions.toggleList("bullet"))} testId="tb-bullet">
           <List size={18} />
         </ToolButton>
-        <ToolButton label="Numbered list" keys="Mod-Shift-7" active={format.ordered} disabled={dis} onClick={run("edit", () => actions.toggleList("ordered"))} testId="tb-ordered">
-          <ListOrdered size={18} />
-        </ToolButton>
-        <ToolButton label="Task list" keys="Mod-Shift-9" active={format.task} disabled={dis} onClick={run("edit", () => actions.toggleList("task"))} testId="tb-task">
-          <ListChecks size={18} />
-        </ToolButton>
-        <ToolButton label="Quote" keys="Mod-Shift-." active={format.quote} disabled={dis} onClick={run("edit", () => actions.toggleQuote())}>
-          <Quote size={18} />
-        </ToolButton>
-        <ToolButton label="Image" disabled={dis} onClick={run("edit", onImage)} testId="tb-image">
-          <ImageIcon size={18} />
-        </ToolButton>
-        <ToolButton label="Upload video" disabled={dis} onClick={run("edit", onVideo)} testId="tb-video">
-          <Video size={18} />
-        </ToolButton>
-        <ToolButton label="Video or post from a link" disabled={dis} onClick={run("edit", onCard)} testId="tb-card">
-          <SquarePlay size={18} />
-        </ToolButton>
-        <ToolButton label="Table" disabled={dis} onClick={run("edit", onTable)} testId="tb-table">
-          <Table size={18} />
-        </ToolButton>
+        {!folded && (
+          <>
+            <ToolButton label="Numbered list" keys="Mod-Shift-7" active={format.ordered} disabled={dis} onClick={run("edit", () => actions.toggleList("ordered"))} testId="tb-ordered">
+              <ListOrdered size={18} />
+            </ToolButton>
+            <ToolButton label="Task list" keys="Mod-Shift-9" active={format.task} disabled={dis} onClick={run("edit", () => actions.toggleList("task"))} testId="tb-task">
+              <ListChecks size={18} />
+            </ToolButton>
+            <ToolButton label="Quote" keys="Mod-Shift-." active={format.quote} disabled={dis} onClick={run("edit", () => actions.toggleQuote())}>
+              <Quote size={18} />
+            </ToolButton>
+            <ToolButton label="Image" disabled={dis} onClick={run("edit", onImage)} testId="tb-image">
+              <ImageIcon size={18} />
+            </ToolButton>
+            <ToolButton label="Upload video" disabled={dis} onClick={run("edit", onVideo)} testId="tb-video">
+              <Video size={18} />
+            </ToolButton>
+            <ToolButton label="Video or post from a link" disabled={dis} onClick={run("edit", onCard)} testId="tb-card">
+              <SquarePlay size={18} />
+            </ToolButton>
+            <ToolButton label="Table" disabled={dis} onClick={run("edit", onTable)} testId="tb-table">
+              <Table size={18} />
+            </ToolButton>
+          </>
+        )}
       </Group>
       <Divider />
-      <Group>
-        <ToolButton label="Horizontal rule" disabled={dis} onClick={run("edit", () => actions.horizontalRule())}>
-          <Minus size={18} />
-        </ToolButton>
-      </Group>
-      <Divider />
-      <Group>
-        <ToolButton label="Undo" keys="Mod-Z" disabled={dis} ariaDisabled={!dis && !canUndo} onClick={run("undo", () => actions.undo())} testId="tb-undo">
-          <Undo2 size={18} />
-        </ToolButton>
-        <ToolButton label="Redo" keys="Mod-Shift-Z" disabled={dis} ariaDisabled={!dis && !canRedo} onClick={run("redo", () => actions.redo())} testId="tb-redo">
-          <Redo2 size={18} />
-        </ToolButton>
-      </Group>
+      {folded ? (
+        <Menu>
+          <Tip label="More formatting">
+            <MenuTrigger asChild>
+              <button
+                type="button"
+                className="icon-btn tap-target relative"
+                disabled={dis}
+                onMouseDown={(e) => e.preventDefault()}
+                aria-label="More formatting"
+                data-testid="tb-more"
+              >
+                <MoreHorizontal size={18} />
+              </button>
+            </MenuTrigger>
+          </Tip>
+          <MenuContent align="start" className="w-64" data-testid="tb-more-menu" onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            // Formatting picks put the caret back in the editor; picks that open a dialog leave focus with it.
+            if (moreFocusEditor.current) actions.focus();
+            moreFocusEditor.current = false;
+          }}>
+            <MenuItem icon={<Strikethrough size={16} />} shortcut={shortcut("Mod-Shift-X")} onSelect={pickMore("edit", () => actions.toggleMark("strike"))}>Strikethrough</MenuItem>
+            <MenuItem icon={<Code size={16} />} shortcut={shortcut("Mod-`")} onSelect={pickMore("edit", () => actions.toggleMark("code"))}>Inline code</MenuItem>
+            <MenuItem icon={<SquareCode size={16} />} shortcut={shortcut("Mod-Alt-C")} onSelect={pickMore("edit", () => actions.toggleCodeBlock())}>Code block</MenuItem>
+            <MenuSeparator />
+            <MenuItem icon={<ListOrdered size={16} />} onSelect={pickMore("edit", () => actions.toggleList("ordered"))}>Numbered list</MenuItem>
+            <MenuItem icon={<ListChecks size={16} />} onSelect={pickMore("edit", () => actions.toggleList("task"))}>Task list</MenuItem>
+            <MenuItem icon={<Quote size={16} />} onSelect={pickMore("edit", () => actions.toggleQuote())}>Quote</MenuItem>
+            <MenuItem icon={<Minus size={16} />} onSelect={pickMore("edit", () => actions.horizontalRule())}>Horizontal rule</MenuItem>
+            <MenuSeparator />
+            <MenuItem icon={<ImageIcon size={16} />} onSelect={run("edit", onImage)}>Image</MenuItem>
+            <MenuItem icon={<Video size={16} />} onSelect={run("edit", onVideo)}>Upload video</MenuItem>
+            <MenuItem icon={<SquarePlay size={16} />} onSelect={run("edit", onCard)}>Video or post from a link</MenuItem>
+            <MenuItem icon={<Table size={16} />} onSelect={run("edit", onTable)}>Table</MenuItem>
+            <MenuSeparator />
+            <MenuItem icon={<Undo2 size={16} />} shortcut={shortcut("Mod-Z")} disabled={!canUndo} onSelect={pickMore("undo", () => actions.undo())}>Undo</MenuItem>
+            <MenuItem icon={<Redo2 size={16} />} shortcut={shortcut("Mod-Shift-Z")} disabled={!canRedo} onSelect={pickMore("redo", () => actions.redo())}>Redo</MenuItem>
+          </MenuContent>
+        </Menu>
+      ) : (
+        <>
+          <Group>
+            <ToolButton label="Horizontal rule" disabled={dis} onClick={run("edit", () => actions.horizontalRule())}>
+              <Minus size={18} />
+            </ToolButton>
+          </Group>
+          <Divider />
+          <Group>
+            <ToolButton label="Undo" keys="Mod-Z" disabled={dis} ariaDisabled={!dis && !canUndo} onClick={run("undo", () => actions.undo())} testId="tb-undo">
+              <Undo2 size={18} />
+            </ToolButton>
+            <ToolButton label="Redo" keys="Mod-Shift-Z" disabled={dis} ariaDisabled={!dis && !canRedo} onClick={run("redo", () => actions.redo())} testId="tb-redo">
+              <Redo2 size={18} />
+            </ToolButton>
+          </Group>
+        </>
+      )}
       <div className="flex-1" />
       {canCreateComment && (
         <Tip label="Add comment" shortcut={shortcut("Mod-Alt-M")}>
           <button
             type="button"
-            className={cn("btn btn-sm tap-target relative gap-1.5", format.hasSelection ? "btn-outline text-ink" : "btn-ghost text-ink-3")}
+            className={cn(
+              "btn btn-sm tap-target relative gap-1.5",
+              format.hasSelection ? "btn-outline text-ink" : "btn-ghost text-ink-3",
+              folded && "px-2",
+            )}
             onMouseDown={(e) => e.preventDefault()}
             onClick={run("comment", onComment)}
+            aria-label={folded ? "Add comment" : undefined}
             data-testid="tb-comment"
           >
             <MessageSquarePlus size={16} />
-            Comment
+            {!folded && "Comment"}
           </button>
         </Tip>
       )}

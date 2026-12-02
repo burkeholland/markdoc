@@ -2,7 +2,38 @@ import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { startMarkdocExtension } from "./extension-core.mjs";
+import { createTurnGuard, markdocTurnAllowsTool, startMarkdocExtension } from "./extension-core.mjs";
+
+test("the tool guard limits only turns started from a Markdoc event", () => {
+  assert.equal(markdocTurnAllowsTool("markdoc_comment"), true);
+  assert.equal(markdocTurnAllowsTool("Markdoc-markdoc_comment"), true);
+  assert.equal(markdocTurnAllowsTool("powershell"), false);
+  assert.equal(markdocTurnAllowsTool("evilmarkdoc_comment"), false);
+
+  const guard = createTurnGuard();
+  const denied = (toolName) => guard.preToolUse({ toolName })?.permissionDecision === "deny";
+  assert.equal(denied("powershell"), false, "the person's own turns keep every tool");
+
+  const marker = guard.mark("Markdoc: Burke asked: Tighten this");
+  assert.equal(denied("powershell"), false, "a queued push does not guard the turn that is running now");
+  guard.onUserMessage({ data: { content: "Fix the build" } });
+  assert.equal(denied("powershell"), false);
+  guard.onUserMessage({ data: { content: "prompt", transformedContent: `...\nmarkdocTurn: ${marker}` } });
+  assert.equal(denied("powershell"), true);
+  assert.equal(denied("Markdoc-markdoc_suggest"), false);
+  guard.onUserMessage({ agentId: "sub", data: { content: "sub-agent prompt" } });
+  guard.onUserMessage({ data: { content: "continue", isAutopilotContinuation: true } });
+  assert.equal(denied("powershell"), true, "sub-agent and continuation messages do not end the guarded turn");
+  guard.onIdle();
+  assert.equal(denied("powershell"), false);
+
+  guard.mark("Markdoc: now", { startsNow: true });
+  assert.equal(denied("powershell"), true);
+  guard.onUserMessage({ data: { content: "Something else" } });
+  assert.equal(denied("powershell"), false, "the person's next message lifts the guard");
+  guard.onUserMessage({ data: { content: `markdocTurn: ${marker}` } });
+  assert.equal(denied("powershell"), false, "a marker works once");
+});
 
 async function listen(server) {
   await new Promise((resolve, reject) => {
@@ -132,15 +163,9 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
     },
     joinSession: async (options) => {
       assert.deepEqual(options.requestedEnvironmentVariables, ["MARKDOC_URL", "MARKDOC_TOKEN"]);
-      assert.deepEqual(options.availableTools, [
-        "markdoc_claim_request",
-        "markdoc_read_document",
-        "markdoc_comments",
-        "markdoc_suggest",
-        "markdoc_comment",
-        "markdoc_replace_content",
-        "markdoc_complete_request",
-      ]);
+      // Regression: `availableTools` is session-wide, so passing it would strip the person's own tools.
+      assert.equal("availableTools" in options, false);
+      assert.equal(typeof options.hooks?.onPreToolUse, "function");
       assert.equal(options.canvases.length, 1);
       return session;
     },
@@ -149,7 +174,15 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
 
   try {
     assert.equal(canvasOptions.id, "markdoc-document");
-    assert.deepEqual(canvasOptions.actions.map((action) => action.name), ["open_document", "focus_document", "list_open_documents"]);
+    assert.deepEqual(canvasOptions.actions.map((action) => action.name), [
+      "open_document",
+      "focus_document",
+      "list_open_documents",
+      "get_view_state",
+      "jump_to_heading",
+      "reveal_range",
+      "show_comments",
+    ]);
     const opened = await canvasOptions.open({ instanceId: "instance-1", input: { id: "doc-1" } });
     assert.match(opened.url, /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+$/);
     assert.doesNotMatch(opened.url, /test-token/);
@@ -170,6 +203,54 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
     const state = await stateResponse.json();
     assert.equal(state.documentId, "doc-1");
     assert(state.sessionRefreshAt > Date.now() + 200_000);
+
+    // Canvas bridge: only the shell page may post, the view state is trimmed, and commands round-trip.
+    const shellOrigin = new URL(opened.url).origin;
+    const action = (name) => canvasOptions.actions.find((item) => item.name === name).handler;
+    const postShell = (path, body, headers = {}) => fetch(`${opened.url}${path}`, {
+      method: "POST",
+      headers: { Origin: shellOrigin, "Content-Type": "application/json", ...headers },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+    const viewState = {
+      type: "markdoc:view-state",
+      documentId: "doc-1",
+      heading: { id: "goals", text: "Goals", level: 2, extra: "dropped" },
+      selection: { from: 10, to: 3_010, text: "x".repeat(3_000) },
+      outline: ["should not be kept"],
+    };
+    assert.deepEqual(action("get_view_state")({ instanceId: "instance-1", input: {} }).available, false);
+    assert.equal((await postShell("/view-state", { revision: state.revision, state: viewState }, { Origin: "http://evil.invalid" })).status, 403);
+    assert.equal((await postShell("/view-state", { revision: state.revision, state: viewState }, { "Content-Type": "text/plain" })).status, 403);
+    assert.equal((await postShell("/view-state", { revision: state.revision, state: viewState }, { Origin: "" })).status, 403);
+    assert.equal((await postShell("/view-state", "x".repeat(20_000))).status, 413);
+    assert.equal((await postShell("/view-state", { revision: state.revision, state: { ...viewState, documentId: "doc-2" } })).status, 204);
+    assert.equal(action("get_view_state")({ instanceId: "instance-1", input: {} }).available, false, "another document's state is ignored");
+    assert.equal((await postShell("/view-state", { revision: state.revision, state: viewState })).status, 204);
+    const view = action("get_view_state")({ instanceId: "instance-1", input: {} });
+    assert.equal(view.available, true);
+    assert.equal(view.documentId, "doc-1");
+    assert.deepEqual(view.heading, { id: "goals", text: "Goals", level: 2 });
+    assert.equal(view.selection.text.length, 2_000);
+    assert.equal(view.selection.truncated, true);
+    assert.equal("outline" in view, false);
+
+    const jump = action("jump_to_heading")({ instanceId: "instance-1", input: { heading: "Goals" } });
+    const commandPage = await (await fetch(`${opened.url}/commands`)).json();
+    assert.equal(commandPage.commands.length, 1);
+    assert.deepEqual(commandPage.commands[0].payload, { action: "heading", heading: "Goals" });
+    assert.equal((await postShell("/result", { type: "markdoc:navigate-result", id: commandPage.commands[0].id, ok: true, heading: { id: "goals" } }, { Origin: "http://evil.invalid" })).status, 403);
+    assert.equal((await postShell("/result", { type: "markdoc:navigate-result", id: commandPage.commands[0].id, ok: true, heading: { id: "goals" } })).status, 204);
+    assert.deepEqual(await jump, { heading: { id: "goals" } });
+
+    const comments = action("show_comments")({ instanceId: "instance-1", input: { threadId: "missing" } });
+    const commentsRejected = assert.rejects(comments, /No such thread/);
+    const commentsPage = await (await fetch(`${opened.url}/commands`)).json();
+    assert.deepEqual(commentsPage.commands[0].payload, { action: "comments", threadId: "missing" });
+    await postShell("/result", { type: "markdoc:navigate-result", id: commentsPage.commands[0].id, ok: false, error: "No such thread" });
+    await commentsRejected;
+    assert.throws(() => action("reveal_range")({ instanceId: "instance-1", input: { from: 9, to: 3 } }), /from <= to/);
+    assert.throws(() => action("jump_to_heading")({ instanceId: "missing", input: { heading: "Goals" } }), /not open/);
     await until(() => sends.length === 1);
     await delay(50);
     assert.equal(sends.length, 1);

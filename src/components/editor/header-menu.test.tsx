@@ -798,3 +798,34 @@ describe("editor header Publish options directional focus", () => {
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   });
 });
+
+describe("embedded header in a narrow canvas (#2637)", () => {
+  const original = window.matchMedia;
+  afterEach(() => {
+    window.matchMedia = original;
+  });
+
+  it("keeps a compact mode button and presence chip below md", async () => {
+    window.matchMedia = ((query: string) => ({
+      matches: /max-width/.test(query) && !/min-width/.test(query),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    const session = createSession();
+    await renderStrict(header(headerProps(session, createActions(), { embed: true })));
+    const status = screen.getByTestId("embed-status");
+    const mode = screen.getByTestId("mode-switcher");
+    expect(status).toContainElement(mode);
+    expect(status).toContainElement(screen.getByTestId("presence"));
+    expect(mode).toHaveAttribute("aria-label", "Mode: Editing");
+    expect(mode).not.toHaveTextContent("Editing");
+    expect(screen.queryByTestId("more-menu")).toBeNull();
+  });
+
+  it("does not add the compact status outside the canvas", async () => {
+    window.matchMedia = ((query: string) => ({ matches: /max-width/.test(query), media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
+    await renderStrict(header(headerProps(createSession(), createActions())));
+    expect(screen.queryByTestId("embed-status")).toBeNull();
+  });
+});

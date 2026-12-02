@@ -41,7 +41,8 @@ function setup({
   strict = false,
   session = new FakeSession(),
   format = EMPTY_FORMAT,
-}: { strict?: boolean; session?: FakeSession; format?: FormatState } = {}) {
+  foldOverflow = false,
+}: { strict?: boolean; session?: FakeSession; format?: FormatState; foldOverflow?: boolean } = {}) {
   const actions = {
     focus: vi.fn(),
     setHeading: vi.fn(),
@@ -69,6 +70,7 @@ function setup({
       onVideo={onVideo}
       onCard={onCard}
       onTable={onTable}
+      foldOverflow={foldOverflow}
     />
   );
   const result = render(strict ? <StrictMode>{toolbar}</StrictMode> : toolbar);
@@ -110,6 +112,50 @@ describe("Toolbar landmark and overflow (#2397, #2399)", () => {
     toolbar.scrollLeft = 0;
     fireEvent.scroll(toolbar);
     expect(toolbar.dataset.overflow).toBeUndefined();
+  });
+});
+
+describe("Toolbar fold in a narrow canvas (#2637)", () => {
+  const original = window.matchMedia;
+  const stubWidth = (width: number) => {
+    window.matchMedia = ((query: string) => {
+      const max = Number(/max-width:\s*([\d.]+)px/.exec(query)?.[1] ?? Infinity);
+      return { matches: width <= max, media: query, addEventListener: () => {}, removeEventListener: () => {} };
+    }) as unknown as typeof window.matchMedia;
+  };
+  afterEach(() => {
+    window.matchMedia = original;
+  });
+
+  it("keeps the common buttons and moves the rest into More formatting at 600 px", async () => {
+    stubWidth(600);
+    const t = setup({ foldOverflow: true });
+    for (const name of ["Bold", "Italic", "Link", "Bulleted list", "More formatting", "Add comment"]) expect(button(name)).toBeInTheDocument();
+    for (const name of ["Strikethrough", "Inline code", "Numbered list", "Table", "Undo", "Redo"]) expect(screen.queryByRole("button", { name })).toBeNull();
+    expect(screen.getByTestId("tb-comment")).not.toHaveTextContent("Comment");
+
+    await userEvent.click(button("More formatting"));
+    const menu = await screen.findByTestId("tb-more-menu");
+    expect(menu).toHaveTextContent("Table");
+    await userEvent.click(screen.getByRole("menuitem", { name: /Numbered list/ }));
+    expect(t.actions.toggleList).toHaveBeenCalledExactlyOnceWith("ordered");
+    await waitFor(() => expect(t.actions.focus).toHaveBeenCalled());
+
+    await userEvent.click(button("More formatting"));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /Table/ }));
+    expect(t.onTable).toHaveBeenCalledOnce();
+  });
+
+  it("leaves the full toolbar above 600 px and outside the canvas", () => {
+    stubWidth(601);
+    setup({ foldOverflow: true });
+    expect(button("Table")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "More formatting" })).toBeNull();
+    cleanup();
+    stubWidth(400);
+    setup();
+    expect(button("Table")).toBeInTheDocument();
+    expect(screen.getByTestId("tb-comment")).toHaveTextContent("Comment");
   });
 });
 

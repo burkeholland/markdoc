@@ -33,6 +33,7 @@ import type { PendingFileDrop } from "./file-drop-dialog";
 import { Header, type ExportFormat } from "./header";
 import { Toolbar } from "./toolbar";
 import { OutlinePanel } from "./outline";
+import { useEmbedBridge } from "./embed-bridge";
 import { RichPane } from "./rich-pane";
 import { PreviewMenu } from "./preview-menu";
 import { previewFontStore } from "@/lib/preview-font";
@@ -2854,6 +2855,37 @@ export function EditorShell({
     [session],
   );
 
+  useEmbedBridge({
+    enabled: embed,
+    documentId: initialDoc.id,
+    parentOrigin: embedParentOrigin,
+    read: () => ({
+      headings: session.binding.getHeadings(),
+      cursor: session.cursorSource,
+      selection: actions.selectionSourceRange(),
+      sourceLength: session.ytext.length,
+    }),
+    sliceSource: (from, to) => session.ytext.toString().slice(from, to),
+    subscribe: session.subscribe,
+    // The agent moves the view without taking keyboard focus from the chat; the cursor is recorded by hand because
+    // an unfocused pane does not report selection changes.
+    revealHeading: (heading) => {
+      actions.revealSource(heading.from, { focus: false });
+      session.setLocalCursor(session.activeSurface, heading.from);
+    },
+    revealRange: (range, select) => {
+      actions.revealSource(range.from, { focus: false });
+      if (select) actions.selectSourceRange(range);
+      session.setLocalCursor(session.activeSurface, select ? range.to : range.from);
+    },
+    showComments: (tab, threadId) => {
+      if (threadId) return activateRef(threadId);
+      setSidePanel("comments");
+      if (tab) setCommentsFocus({ tab, nonce: Date.now() });
+      return true;
+    },
+  });
+
   const onOpenNotification = useCallback(
     (n: NotificationDto) => {
       if (n.documentId !== doc.id) {
@@ -3393,7 +3425,7 @@ export function EditorShell({
           connectAgentNonce={connectAgentNonce}
           embed={embed}
         />
-        <Toolbar session={session} actions={actions} format={format} onComment={startComment} onImage={openImage} onVideo={openVideo} onCard={openCard} onTable={openTable} />
+        <Toolbar session={session} actions={actions} format={format} onComment={startComment} onImage={openImage} onVideo={openVideo} onCard={openCard} onTable={openTable} foldOverflow={embed} />
         {!isPhone && <HintBar session={session} actions={actions} onConnectAgent={openConnectAgent} onComment={startMentionComment} />}
         {findOpen && (
           <FindBar
