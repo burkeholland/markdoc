@@ -2797,11 +2797,13 @@ export function EditorShell({
 
   // Agent requests are made from comments (mention an agent, T2 #379); results come back through the
   // shared document (meta.agentRequests, mirrored by the server) so the presence stack and toast are realtime.
+  const quietCommentsOpenRef = useRef(false);
   const [commentsFocus, setCommentsFocus] = useState<{ tab: "open" | "resolved" | "suggestions"; nonce: number } | null>(null);
   // A focus request only applies to the panel it opened; once the panel closes, a later reopen picks
   // its own landing tab (Suggestions in Suggesting mode, #117) instead of replaying the stale request.
   useEffect(() => {
     if (sidePanel === "comments") return;
+    quietCommentsOpenRef.current = false;
     setCommentsFocus(null);
     setDocumentComposer(null);
     setFocusCommentsOnOpen(false);
@@ -2879,7 +2881,14 @@ export function EditorShell({
       session.setLocalCursor(session.activeSurface, select ? range.to : range.from);
     },
     showComments: (tab, threadId) => {
-      if (threadId) return activateRef(threadId);
+      // On a phone-width canvas the panel is a modal sheet; opened by the agent, it must not pull focus into the frame.
+      const wasQuiet = quietCommentsOpenRef.current;
+      quietCommentsOpenRef.current = true;
+      if (threadId) {
+        const found = activateRef(threadId);
+        if (!found) quietCommentsOpenRef.current = wasQuiet;
+        return found;
+      }
       setSidePanel("comments");
       if (tab) setCommentsFocus({ tab, nonce: Date.now() });
       return true;
@@ -3600,6 +3609,9 @@ export function EditorShell({
                     aria-describedby={undefined}
                     data-testid="sheet"
                     data-panel={sidePanel}
+                    onOpenAutoFocus={(event) => {
+                      if (sidePanel === "comments" && quietCommentsOpenRef.current) event.preventDefault();
+                    }}
                     onCloseAutoFocus={sidePanel === "comments" ? (event) => event.preventDefault() : returnLayerFocus}
                   >
                     <DialogTitle className="sr-only">{panelTitle}</DialogTitle>

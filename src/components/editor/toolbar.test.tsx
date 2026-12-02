@@ -146,6 +146,16 @@ describe("Toolbar fold in a narrow canvas (#2637)", () => {
     expect(t.onTable).toHaveBeenCalledOnce();
   });
 
+  it("returns focus to More formatting when Escape closes the menu", async () => {
+    stubWidth(600);
+    const t = setup({ foldOverflow: true });
+    await userEvent.click(button("More formatting"));
+    await screen.findByTestId("tb-more-menu");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(button("More formatting")).toHaveFocus());
+    expect(t.actions.focus).not.toHaveBeenCalled();
+  });
+
   it("leaves the full toolbar above 600 px and outside the canvas", () => {
     stubWidth(601);
     setup({ foldOverflow: true });

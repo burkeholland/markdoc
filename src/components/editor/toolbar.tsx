@@ -173,10 +173,16 @@ export const Toolbar = memo(function Toolbar({
   const run = (permission: Permission, action: () => void) => () => {
     if (allowed(permission)) action();
   };
-  const moreFocusEditor = useRef(false);
+  // How the More menu was closed: a formatting pick returns the caret to the editor, a pick that opens a dialog leaves
+  // focus to that dialog, and anything else (Escape, a click outside) lets the menu return focus to its button.
+  const moreClose = useRef<"editor" | "dialog" | null>(null);
   const pickMore = (permission: Permission, action: () => void) => () => {
-    moreFocusEditor.current = true;
+    moreClose.current = "editor";
     run(permission, action)();
+  };
+  const pickDialog = (action: () => void) => () => {
+    moreClose.current = "dialog";
+    run("edit", action)();
   };
 
   // Roving tabindex: the toolbar is one tab stop. ←/→ (wrapping) and Home/End move between the enabled
@@ -399,10 +405,11 @@ export const Toolbar = memo(function Toolbar({
             </MenuTrigger>
           </Tip>
           <MenuContent align="start" className="w-64" data-testid="tb-more-menu" onCloseAutoFocus={(e) => {
+            const close = moreClose.current;
+            moreClose.current = null;
+            if (!close) return;
             e.preventDefault();
-            // Formatting picks put the caret back in the editor; picks that open a dialog leave focus with it.
-            if (moreFocusEditor.current) actions.focus();
-            moreFocusEditor.current = false;
+            if (close === "editor") actions.focus();
           }}>
             <MenuItem icon={<Strikethrough size={16} />} shortcut={shortcut("Mod-Shift-X")} onSelect={pickMore("edit", () => actions.toggleMark("strike"))}>Strikethrough</MenuItem>
             <MenuItem icon={<Code size={16} />} shortcut={shortcut("Mod-`")} onSelect={pickMore("edit", () => actions.toggleMark("code"))}>Inline code</MenuItem>
@@ -413,10 +420,10 @@ export const Toolbar = memo(function Toolbar({
             <MenuItem icon={<Quote size={16} />} onSelect={pickMore("edit", () => actions.toggleQuote())}>Quote</MenuItem>
             <MenuItem icon={<Minus size={16} />} onSelect={pickMore("edit", () => actions.horizontalRule())}>Horizontal rule</MenuItem>
             <MenuSeparator />
-            <MenuItem icon={<ImageIcon size={16} />} onSelect={run("edit", onImage)}>Image</MenuItem>
-            <MenuItem icon={<Video size={16} />} onSelect={run("edit", onVideo)}>Upload video</MenuItem>
-            <MenuItem icon={<SquarePlay size={16} />} onSelect={run("edit", onCard)}>Video or post from a link</MenuItem>
-            <MenuItem icon={<Table size={16} />} onSelect={run("edit", onTable)}>Table</MenuItem>
+            <MenuItem icon={<ImageIcon size={16} />} onSelect={pickDialog(onImage)}>Image</MenuItem>
+            <MenuItem icon={<Video size={16} />} onSelect={pickDialog(onVideo)}>Upload video</MenuItem>
+            <MenuItem icon={<SquarePlay size={16} />} onSelect={pickDialog(onCard)}>Video or post from a link</MenuItem>
+            <MenuItem icon={<Table size={16} />} onSelect={pickDialog(onTable)}>Table</MenuItem>
             <MenuSeparator />
             <MenuItem icon={<Undo2 size={16} />} shortcut={shortcut("Mod-Z")} disabled={!canUndo} onSelect={pickMore("undo", () => actions.undo())}>Undo</MenuItem>
             <MenuItem icon={<Redo2 size={16} />} shortcut={shortcut("Mod-Shift-Z")} disabled={!canRedo} onSelect={pickMore("redo", () => actions.redo())}>Redo</MenuItem>

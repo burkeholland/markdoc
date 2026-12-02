@@ -35,6 +35,19 @@ test("the tool guard limits only turns started from a Markdoc event", () => {
   assert.equal(denied("powershell"), false, "the end of the turn lifts it");
   guard.onUserMessage({ data: { content: `markdocTurn: ${marker}` } });
   assert.equal(denied("powershell"), false, "a marker works once");
+
+  const failed = guard.mark("Markdoc: failed send", { startsNow: true });
+  assert.equal(denied("powershell"), true);
+  guard.cancel(failed);
+  assert.equal(denied("powershell"), false, "a push that never reached the session does not guard the turn");
+  guard.onUserMessage({ data: { content: `markdocTurn: ${failed}` } });
+  assert.equal(denied("powershell"), false, "a cancelled marker is forgotten");
+
+  const full = createTurnGuard();
+  const markers = Array.from({ length: 64 }, (_, i) => full.mark(`push ${i}`));
+  assert.throws(() => full.mark("one too many"), /Too many/);
+  full.onUserMessage({ data: { content: `markdocTurn: ${markers[0]}` } });
+  assert.equal(full.preToolUse({ toolName: "powershell" })?.permissionDecision, "deny", "the oldest marker is never evicted");
 });
 
 async function listen(server) {
@@ -241,16 +254,22 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
     const commandPage = await (await fetch(`${opened.url}/commands`)).json();
     assert.equal(commandPage.commands.length, 1);
     assert.deepEqual(commandPage.commands[0].payload, { action: "heading", heading: "Goals" });
-    assert.equal((await postShell("/result", { type: "markdoc:navigate-result", id: commandPage.commands[0].id, ok: true, heading: { id: "goals" } }, { Origin: "http://evil.invalid" })).status, 403);
-    assert.equal((await postShell("/result", { type: "markdoc:navigate-result", id: commandPage.commands[0].id, ok: true, heading: { id: "goals" } })).status, 204);
+    assert.equal(commandPage.commands[0].revision, state.revision);
+    assert.equal((await postShell("/result", { type: "markdoc:navigate-result", id: commandPage.commands[0].id, ok: true, heading: { id: "goals" }, revision: state.revision }, { Origin: "http://evil.invalid" })).status, 403);
+    assert.equal((await postShell("/result", { type: "markdoc:navigate-result", id: commandPage.commands[0].id, ok: true, heading: { id: "goals" }, revision: state.revision })).status, 204);
     assert.deepEqual(await jump, { heading: { id: "goals" } });
 
     const comments = action("show_comments")({ instanceId: "instance-1", input: { threadId: "missing" } });
     const commentsRejected = assert.rejects(comments, /No such thread/);
     const commentsPage = await (await fetch(`${opened.url}/commands`)).json();
     assert.deepEqual(commentsPage.commands[0].payload, { action: "comments", threadId: "missing" });
-    await postShell("/result", { type: "markdoc:navigate-result", id: commentsPage.commands[0].id, ok: false, error: "No such thread" });
+    await postShell("/result", { type: "markdoc:navigate-result", id: commentsPage.commands[0].id, ok: false, error: "No such thread", revision: state.revision });
     await commentsRejected;
+    const stale = action("jump_to_heading")({ instanceId: "instance-1", input: { heading: "Goals" } });
+    const staleRejected = assert.rejects(stale, /switched documents/);
+    const stalePage = await (await fetch(`${opened.url}/commands`)).json();
+    await postShell("/result", { type: "markdoc:navigate-result", id: stalePage.commands.at(-1).id, ok: true, revision: state.revision - 1 });
+    await staleRejected;
     assert.throws(() => action("reveal_range")({ instanceId: "instance-1", input: { from: 9, to: 3 } }), /from <= to/);
     assert.throws(() => action("jump_to_heading")({ instanceId: "missing", input: { heading: "Goals" } }), /not open/);
     await until(() => sends.length === 1);

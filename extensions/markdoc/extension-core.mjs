@@ -188,16 +188,30 @@ export function markdocTurnAllowsTool(name) {
 export function createTurnGuard() {
   const pending = new Map();
   let guarded = false;
+  // The marker whose push raised the guard before its prompt arrived; a failed send must lower it again.
+  let raisedBy = null;
   return {
     get guarded() {
       return guarded;
     },
     mark(displayPrompt, { startsNow = false } = {}) {
+      // Forgetting a marker would let its prompt run unguarded, so a full queue refuses new pushes; the event
+      // watch retries them later.
+      if (pending.size >= MAX_PENDING_TURN_MARKERS) throw new Error("Too many Markdoc prompts are waiting to run");
       const marker = randomBytes(9).toString("base64url");
       pending.set(marker, displayPrompt);
-      if (pending.size > MAX_PENDING_TURN_MARKERS) pending.delete(pending.keys().next().value);
-      if (startsNow) guarded = true;
+      if (startsNow && !guarded) {
+        guarded = true;
+        raisedBy = marker;
+      }
       return marker;
+    },
+    cancel(marker) {
+      if (!pending.delete(marker)) return;
+      if (raisedBy === marker) {
+        raisedBy = null;
+        guarded = false;
+      }
     },
     onUserMessage(event) {
       if (event?.agentId) return;
@@ -209,6 +223,7 @@ export function createTurnGuard() {
         if (content.includes(marker) || transformed.includes(marker) || (displayPrompt && content === displayPrompt)) {
           pending.delete(marker);
           guarded = true;
+          raisedBy = null;
           return;
         }
       }
@@ -217,6 +232,7 @@ export function createTurnGuard() {
     },
     onIdle() {
       guarded = false;
+      raisedBy = null;
     },
     preToolUse(input) {
       if (!guarded || markdocTurnAllowsTool(input?.toolName)) return undefined;
@@ -349,6 +365,7 @@ function shellHtml(entry) {
     const frameOrigin = ${frameOrigin};
     const frame = document.getElementById("markdoc");
     let revision = ${entry.revision};
+    let documentId = ${JSON.stringify(entry.documentId).replace(/</g, "\\u003c")};
     let sessionRefreshAt = 0;
     let refreshing = false;
     let frameReady = false;
@@ -359,8 +376,10 @@ function shellHtml(entry) {
       body: JSON.stringify(body),
       cache: "no-store",
     }).catch((error) => console.error("Markdoc canvas relay failed", error));
+    // A command runs only in a frame showing the document it was issued for: after a document switch the old frame
+    // may still be ready until the next state poll reloads it.
     const deliver = (command) => {
-      if (!frameReady) {
+      if (!frameReady || command.revision !== revision) {
         queued.push(command);
         return;
       }
@@ -382,6 +401,7 @@ function shellHtml(entry) {
         return;
       }
       if (data.type === "markdoc:view-state") {
+        if (data.documentId !== documentId) return;
         if (!frameReady) {
           frameReady = true;
           queued.splice(0).forEach(deliver);
@@ -390,7 +410,7 @@ function shellHtml(entry) {
         return;
       }
       if (data.type === "markdoc:navigate-result" && typeof data.id === "string") {
-        void post("/result", data);
+        void post("/result", { ...data, revision });
       }
     });
     (async function pumpCommands() {
@@ -413,8 +433,9 @@ function shellHtml(entry) {
         if (Number.isFinite(state.sessionRefreshAt)) sessionRefreshAt = Math.max(sessionRefreshAt, state.sessionRefreshAt);
         if (state.revision !== revision) {
           revision = state.revision;
+          documentId = state.documentId;
           document.title = state.title;
-          queued.length = 0;
+          queued.splice(0, queued.length, ...queued.filter((command) => command.revision === revision));
           reload(base + "/frame?revision=" + revision);
         } else if (sessionRefreshAt && Date.now() >= sessionRefreshAt && !refreshing) {
           reload(base + "/frame?revision=" + revision + "&renew=" + Date.now());
@@ -474,7 +495,7 @@ function trustedShellPost(req, entry) {
 }
 
 function takeCommands(entry) {
-  return entry.commands.splice(0).map(({ id, payload }) => ({ id, payload }));
+  return entry.commands.splice(0).map(({ id, payload, revision }) => ({ id, payload, revision }));
 }
 
 function waitForCommands(entry, req) {
@@ -511,7 +532,7 @@ function sendCanvasCommand(entry, payload) {
       reject(new Error("The Markdoc canvas did not respond; make sure its panel is open and the document has loaded"));
     }, COMMAND_TIMEOUT_MS);
     entry.pendingCommands.set(id, { resolve, reject, timer, revision: entry.revision });
-    entry.commands.push({ id, payload });
+    entry.commands.push({ id, payload, revision: entry.revision });
     for (const wake of [...entry.commandWaiters]) wake();
   });
 }
@@ -521,7 +542,7 @@ function settleCanvasCommand(entry, result) {
   if (!pending) return;
   entry.pendingCommands.delete(result.id);
   clearTimeout(pending.timer);
-  if (pending.revision !== entry.revision) {
+  if (pending.revision !== entry.revision || result.revision !== pending.revision) {
     pending.reject(new Error("The canvas switched documents before the command finished"));
     return;
   }
@@ -530,6 +551,7 @@ function settleCanvasCommand(entry, result) {
     delete detail.type;
     delete detail.id;
     delete detail.ok;
+    delete detail.revision;
     pending.resolve(detail);
     return;
   }
@@ -711,11 +733,16 @@ async function pollEvents(entry, session, fetchImpl, sessionState, revision, sig
         sessionState.idle = false;
         const displayPrompt = displayPromptForEvent(event, title);
         const marker = sessionState.turnGuard.mark(displayPrompt, { startsNow: mode === "immediate" });
-        await session.send({
-          prompt: `${instructionForEvent(event, title)}\nmarkdocTurn: ${marker}`,
-          displayPrompt,
-          mode,
-        });
+        try {
+          await session.send({
+            prompt: `${instructionForEvent(event, title)}\nmarkdocTurn: ${marker}`,
+            displayPrompt,
+            mode,
+          });
+        } catch (error) {
+          sessionState.turnGuard.cancel(marker);
+          throw error;
+        }
         if (!current()) break;
         for (const key of eventKeys(event)) rememberEvent(entry, key);
       }
