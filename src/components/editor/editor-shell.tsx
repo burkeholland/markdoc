@@ -33,6 +33,7 @@ import type { PendingFileDrop } from "./file-drop-dialog";
 import { Header, type ExportFormat } from "./header";
 import { Toolbar } from "./toolbar";
 import { OutlinePanel } from "./outline";
+import { useEmbedBridge } from "./embed-bridge";
 import { RichPane } from "./rich-pane";
 import { PreviewMenu } from "./preview-menu";
 import { previewFontStore } from "@/lib/preview-font";
@@ -2796,11 +2797,13 @@ export function EditorShell({
 
   // Agent requests are made from comments (mention an agent, T2 #379); results come back through the
   // shared document (meta.agentRequests, mirrored by the server) so the presence stack and toast are realtime.
+  const [quietCommentsOpen, setQuietCommentsOpen] = useState(false);
   const [commentsFocus, setCommentsFocus] = useState<{ tab: "open" | "resolved" | "suggestions"; nonce: number } | null>(null);
   // A focus request only applies to the panel it opened; once the panel closes, a later reopen picks
   // its own landing tab (Suggestions in Suggesting mode, #117) instead of replaying the stale request.
   useEffect(() => {
     if (sidePanel === "comments") return;
+    setQuietCommentsOpen(false);
     setCommentsFocus(null);
     setDocumentComposer(null);
     setFocusCommentsOnOpen(false);
@@ -2853,6 +2856,45 @@ export function EditorShell({
     },
     [session],
   );
+
+  const embedReady = useSessionValue(session, (s) => s.localLoaded || s.synced);
+  useEmbedBridge({
+    enabled: embed,
+    ready: embedReady,
+    documentId: initialDoc.id,
+    parentOrigin: embedParentOrigin,
+    read: () => ({
+      headings: session.binding.getHeadings(),
+      cursor: session.cursorSource,
+      selection: actions.selectionSourceRange(),
+      sourceLength: session.ytext.length,
+    }),
+    sliceSource: (from, to) => session.ytext.toString().slice(from, to),
+    subscribe: session.subscribe,
+    // The agent moves the view without taking keyboard focus from the chat; the cursor is recorded by hand because
+    // an unfocused pane does not report selection changes.
+    revealHeading: (heading) => {
+      actions.revealSource(heading.from, { focus: false });
+      session.setLocalCursor(session.activeSurface, heading.from);
+    },
+    revealRange: (range, select) => {
+      actions.revealSource(range.from, { focus: false });
+      if (select) actions.selectSourceRange(range);
+      session.setLocalCursor(session.activeSurface, select ? range.to : range.from);
+    },
+    showComments: (tab, threadId) => {
+      // On a phone-width canvas the panel is a modal sheet; opened by the agent, it must not pull focus into the frame.
+      if (threadId) {
+        const found = activateRef(threadId);
+        if (found) setQuietCommentsOpen(true);
+        return found;
+      }
+      setQuietCommentsOpen(true);
+      setSidePanel("comments");
+      if (tab) setCommentsFocus({ tab, nonce: Date.now() });
+      return true;
+    },
+  });
 
   const onOpenNotification = useCallback(
     (n: NotificationDto) => {
@@ -3333,6 +3375,7 @@ export function EditorShell({
         focusTab={commentsFocus}
         documentComposer={documentComposer}
         focusOnMount={focusCommentsOnOpen}
+        quietMount={quietCommentsOpen}
         onToast={toast}
       />
     ) : sidePanel === "versions" ? (
@@ -3393,7 +3436,7 @@ export function EditorShell({
           connectAgentNonce={connectAgentNonce}
           embed={embed}
         />
-        <Toolbar session={session} actions={actions} format={format} onComment={startComment} onImage={openImage} onVideo={openVideo} onCard={openCard} onTable={openTable} />
+        <Toolbar session={session} actions={actions} format={format} onComment={startComment} onImage={openImage} onVideo={openVideo} onCard={openCard} onTable={openTable} foldOverflow={embed} />
         {!isPhone && <HintBar session={session} actions={actions} onConnectAgent={openConnectAgent} onComment={startMentionComment} />}
         {findOpen && (
           <FindBar
@@ -3568,6 +3611,9 @@ export function EditorShell({
                     aria-describedby={undefined}
                     data-testid="sheet"
                     data-panel={sidePanel}
+                    onOpenAutoFocus={(event) => {
+                      if (sidePanel === "comments" && quietCommentsOpen) event.preventDefault();
+                    }}
                     onCloseAutoFocus={sidePanel === "comments" ? (event) => event.preventDefault() : returnLayerFocus}
                   >
                     <DialogTitle className="sr-only">{panelTitle}</DialogTitle>

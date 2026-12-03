@@ -52,7 +52,8 @@ import { isIdle } from "@/editor/collab/follow";
 import { saveStateLabel } from "@/editor/collab/offline";
 import type { DocumentDto } from "@/server/dto";
 import { api, apiErrorText } from "@/lib/api";
-import type { Layout } from "@/lib/viewport";
+import { PHONE_MAX, type Layout } from "@/lib/viewport";
+import { useMediaQuery } from "@/lib/viewport-hooks";
 
 import { cn, shortcut } from "@/lib/utils";
 import { jsonEqual, useOpenSettled, useSessionValue } from "./use-session";
@@ -512,6 +513,8 @@ export interface PresenceStackProps {
   onCancelRequest?: (requestId: string) => void;
   /** Opens the "Connect an AI agent" dialog; the popover offers it while no agent is present. */
   onConnectAgent?: () => void;
+  /** One smaller avatar and a count, for the narrow Copilot app canvas. */
+  compact?: boolean;
 }
 
 interface PresenceVisit {
@@ -548,7 +551,7 @@ interface PendingRequestsOwner {
  * Everyone in the document, agents included: agents are bot avatars with a spinner badge while they work,
  * and the popover carries their status, the open requests and the way to put an agent here (task #981).
  */
-export function PresenceStack({ session, onJump, onCancelRequest, onConnectAgent }: PresenceStackProps) {
+export function PresenceStack({ session, onJump, onCancelRequest, onConnectAgent, compact = false }: PresenceStackProps) {
   const visit = useMemo<PresenceVisit>(
     () => ({ session, onJump, onCancelRequest, onConnectAgent }),
     [session, onJump, onCancelRequest, onConnectAgent],
@@ -675,7 +678,8 @@ export function PresenceStack({ session, onJump, onCancelRequest, onConnectAgent
       if (owner.timer !== null) clearInterval(owner.timer);
     };
   }, [activity, activityFresh, ownsVisit, updateState, visit]);
-  const shown = users.slice(0, 3);
+  const shown = users.slice(0, compact ? 1 : 3);
+  const avatarSize = compact ? 28 : 36;
   const extra = users.length - shown.length;
   const others = users.filter((u) => !u.isLocal);
   const agents = users.filter((u) => u.isAgent);
@@ -715,7 +719,7 @@ export function PresenceStack({ session, onJump, onCancelRequest, onConnectAgent
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="flex items-center -space-x-2 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+          className={cn("flex items-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent", compact ? "-space-x-1" : "-space-x-2")}
           data-testid="presence"
           aria-label={`${users.length} ${users.length === 1 ? "person" : "people"} here: ${users.map(label).join(", ")}${waiting ? `; ${waitingLabel(pending.length)}` : ""}`}
         >
@@ -730,20 +734,20 @@ export function PresenceStack({ session, onJump, onCancelRequest, onConnectAgent
                 data-agent={u.isAgent ? "" : undefined}
                 data-busy={u.isAgent && busy.has(u.name) ? "" : undefined}
               >
-                {u.isAgent ? <AgentAvatar name={u.name} color={u.color} size={36} /> : <Avatar name={u.name} src={u.avatar} color={u.color} size={36} />}
+                {u.isAgent ? <AgentAvatar name={u.name} color={u.color} size={avatarSize} /> : <Avatar name={u.name} src={u.avatar} color={u.color} size={avatarSize} />}
                 {u.isAgent && busy.has(u.name) && <AgentBusyBadge name={agentName(u)} />}
               </span>
             </Tip>
           ))}
           {extra > 0 && (
-            <Tip label={users.slice(3).map((u) => (u.isAgent ? agentName(u) : u.name)).join(", ")}>
-              <span className="avatar text-[13px]">+{extra}</span>
+            <Tip label={users.slice(shown.length).map((u) => (u.isAgent ? agentName(u) : u.name)).join(", ")}>
+              <span className={cn("avatar", compact ? "relative z-10 h-7 w-7 text-[11px]" : "text-[13px]")} data-testid="presence-extra">+{extra}</span>
             </Tip>
           )}
           {noAgent && (
             <Tip label={unseenWorker ? `${unseenWorker} (agent) — working` : waitingLabel(pending.length)}>
               <span className="relative inline-flex">
-                <WaitingPlaceholder count={pending.length} workingBy={unseenWorker} size={36} />
+                <WaitingPlaceholder count={pending.length} workingBy={unseenWorker} size={avatarSize} />
               </span>
             </Tip>
           )}
@@ -833,7 +837,7 @@ const MODE_ICONS: Record<EditMode, React.ReactNode> = {
 };
 const MODE_LABELS: Record<EditMode, string> = { editing: "Editing", suggesting: "Suggesting", viewing: "Viewing" };
 
-export function ModeSwitcher({ session }: { session: CollabSession }) {
+export function ModeSwitcher({ session, compact = false }: { session: CollabSession; compact?: boolean }) {
   const mode = useSessionValue(session, (s) => s.mode);
   const editable = session.role === "owner" || session.role === "editor";
   const [open, setOpen] = useState(false);
@@ -852,13 +856,17 @@ export function ModeSwitcher({ session }: { session: CollabSession }) {
           type="button"
           className={cn(
             "btn btn-sm gap-1.5 border",
+            compact && "px-2",
             mode === "suggesting" ? "border-green-200 bg-green-50 text-green-800 dark:border-green-900 dark:bg-green-950/40 dark:text-green-300" : "border-line-2 bg-surface text-ink-2 hover:bg-surface-2",
           )}
+          aria-label={compact ? `Mode: ${MODE_LABELS[mode]}` : undefined}
+          title={compact ? MODE_LABELS[mode] : undefined}
           data-testid="mode-switcher"
+          data-compact={compact || undefined}
         >
           {MODE_ICONS[mode]}
-          <span>{MODE_LABELS[mode]}</span>
-          <ChevronDown size={14} className="text-ink-4" />
+          {!compact && <span>{MODE_LABELS[mode]}</span>}
+          {!compact && <ChevronDown size={14} className="text-ink-4" />}
         </button>
       </MenuTrigger>
       <MenuContent align="end" className="w-64">
@@ -1286,8 +1294,11 @@ export const Header = memo(function Header(props: HeaderProps) {
   // group reserves its final phone width from the first byte: the 70 px pane segment plus 36 px icon buttons with 4 px
   // gaps — comments always, the bell when signed in, ⋮ outside embeds (the desktop-only children are `hidden`/
   // `max-md:hidden` below `md` and add nothing). In rem like the utilities it mirrors; from `md` the class is inert.
+  // The canvas keeps a compact mode button and presence chip below `md` (#2637): they are client-only (the query
+  // reports false while hydrating), so their 32 + 28 px and two more gaps are reserved from the first byte too.
+  const narrowEmbed = useMediaQuery(`(max-width: ${PHONE_MAX - 0.02}px)`) && embed;
   const phoneRightMinWidth = embed
-    ? "max-md:min-w-[calc(6.75rem+2px)]" // segment + comments: 110 px
+    ? "max-md:min-w-[calc(11.25rem+6px)]" // segment + mode + presence + comments: 186 px
     : session.user.login
       ? "max-md:min-w-[calc(11.75rem+2px)]" // segment + bell + comments + ⋮: 190 px
       : "max-md:min-w-[calc(9.25rem+2px)]"; // segment + comments + ⋮: 150 px
@@ -1316,10 +1327,17 @@ export const Header = memo(function Header(props: HeaderProps) {
       </div>
       <div className={cn("editor-header-right flex shrink-0 items-center gap-1 md:gap-3", phoneRightMinWidth)} data-testid="header-right" data-phone-actions={phoneActions}>
         <LayoutSegment layout={props.layout} onLayout={props.onLayout} />
-        <div className="hidden items-center gap-3 md:flex">
-          <ModeSwitcher session={session} />
-          <PresenceStack session={session} onJump={props.onJumpToUser} onCancelRequest={props.onCancelRequest} onConnectAgent={openAgentDialog} />
-        </div>
+        {narrowEmbed ? (
+          <div className="flex items-center gap-1" data-testid="embed-status">
+            <ModeSwitcher session={session} compact />
+            <PresenceStack session={session} onJump={props.onJumpToUser} onCancelRequest={props.onCancelRequest} onConnectAgent={openAgentDialog} compact />
+          </div>
+        ) : (
+          <div className="hidden items-center gap-3 md:flex">
+            <ModeSwitcher session={session} />
+            <PresenceStack session={session} onJump={props.onJumpToUser} onCancelRequest={props.onCancelRequest} onConnectAgent={openAgentDialog} />
+          </div>
+        )}
         {agentDialogEverOpened && <AgentDialog doc={{ id: doc.id, title: liveTitle }} open={agentDialogOpen} onOpenChange={setAgentDialogOpen} />}
         {!embed && session.user.login && <NotificationsBell currentDocId={doc.id} onOpen={props.onOpenNotification} ready={settled} />}
         {!embed && !compact && (

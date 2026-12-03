@@ -663,6 +663,8 @@ export interface CommentsPanelProps {
   onConnectAgent?: () => void;
   /** Move focus to the selected tab when this panel mounts. */
   focusOnMount?: boolean;
+  /** Opened by an agent from chat: a comment draft already open as the panel mounts does not take focus. */
+  quietMount?: boolean;
   /** Shell toast (Accept suggestion offers Undo). */
   onToast?: (message: string, kind?: "info" | "success" | "error", action?: { label: string; onClick?: () => void }) => void;
   /** Cancels an open or claimed agent request (the × on a thread card's request chip); the × is hidden when omitted. */
@@ -3153,9 +3155,11 @@ export function CommentsPanel({
   focusTab,
   documentComposer,
   focusOnMount = false,
+  quietMount = false,
   onToast,
 }: CommentsPanelProps) {
   const [visit] = useState<CommentPanelVisit>(() => ({ marker: "comment-panel-visit" }));
+  const [quietDraft] = useState(() => (quietMount ? { pendingId: session.pendingCommentId } : null));
   // Threads are selected on their own so a change elsewhere (active thread, reveal, pending composer)
   // keeps the same thread objects and the memoised cards skip their render.
   const threads = useSessionValue(session, (s) => s.comments.list(), jsonEqual);
@@ -3475,7 +3479,7 @@ export function CommentsPanel({
             <Composer
               key={seed ? `seed-${seed.nonce}` : "pending"}
               placeholder="Add a comment… (⌘/Ctrl+Enter to post)"
-              autoFocus
+              autoFocus={!quietDraft || quietDraft.pendingId !== pendingId}
               initial={seed?.initial ?? ""}
               quote={pending.to > pending.from ? session.ytext.toString().slice(pending.from, pending.to) : undefined}
               request={{ canEdit, defaultMode: "suggest" }}

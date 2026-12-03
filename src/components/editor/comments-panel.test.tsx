@@ -1633,6 +1633,32 @@ describe("CommentsPanel", () => {
     expect(documentComment).toHaveFocus();
   });
 
+  it("leaves an existing draft unfocused when an agent opens the panel quietly (#2640)", async () => {
+    const user = makeCollabUser("alice", "Alice");
+    session = new CollabSession({ docId: "doc", user, role: "owner", getToken: async () => "token", autoConnect: false });
+    session.keepAlive();
+    act(() => session!.ytext.insert(0, "Hello world"));
+    act(() => session!.setPendingComment({ from: 0, to: 5 }));
+    const Harness = ({ open, quiet }: { open: boolean; quiet: boolean }) => (
+      <TooltipProvider>
+        <button type="button">Chat</button>
+        {open && <CommentsPanel session={session!} onClose={() => {}} onReveal={() => {}} quietMount={quiet} />}
+      </TooltipProvider>
+    );
+    const view = render(<Harness open={false} quiet />);
+    const chat = screen.getByRole("button", { name: "Chat" });
+    chat.focus();
+    view.rerender(<Harness open quiet />);
+    await screen.findByPlaceholderText(/Add a comment/);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(chat).toHaveFocus();
+
+    view.rerender(<Harness open={false} quiet={false} />);
+    view.rerender(<Harness open quiet={false} />);
+    const box = await screen.findByPlaceholderText(/Add a comment/);
+    await waitFor(() => expect(box).toHaveFocus());
+  });
+
   describe("review metadata loading", () => {
     it("keeps live comments visible behind one neutral initial status until a successful empty result", async () => {
       const initial = deferred<ReviewsResponse>();
