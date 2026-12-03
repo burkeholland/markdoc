@@ -5,15 +5,80 @@ import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
 
 const PUSH_EVENT_TYPES = new Set(["request.created", "mention", "comment.added", "review.created"]);
-const MARKDOC_EVENT_TOOLS = [
-  "markdoc_claim_request",
-  "markdoc_read_document",
-  "markdoc_comments",
-  "markdoc_suggest",
-  "markdoc_comment",
-  "markdoc_replace_content",
-  "markdoc_complete_request",
+const ID = { type: "string", minLength: 1 };
+const IF_HASH = { type: "string", description: "The contentHash from markdoc_canvas_read_document. When the document changed since, the call fails instead of writing; re-read and retry." };
+const objectSchema = (properties, required) => ({ type: "object", properties, required, additionalProperties: false });
+/**
+ * The Markdoc tools an event turn uses, offered by this extension. Each forwards to the server's MCP tool of the same
+ * Markdoc name with the canvas's own key, so the agent that claims and completes a request is the agent the canvas
+ * watches as, whatever other Markdoc key the session's MCP server uses. Schemas mirror mcp/tools.mjs (a test checks).
+ */
+export const CANVAS_TOOL_SPECS = [
+  {
+    name: "markdoc_claim_request",
+    documentField: "documentId",
+    description: "Claim an open Markdoc request so the person sees you are working on it.",
+    parameters: objectSchema({ documentId: ID, requestId: ID }, ["documentId", "requestId"]),
+  },
+  {
+    name: "markdoc_read_document",
+    documentField: "id",
+    description: "Read the document's current Markdown. The header line carries its contentHash for ifContentHash.",
+    parameters: objectSchema({ id: ID, clean: { type: "boolean", description: "Exclude text that is still a pending suggestion" } }, ["id"]),
+  },
+  {
+    name: "markdoc_comments",
+    documentField: "id",
+    description: "Read the document's comment threads with the text each one is anchored to.",
+    parameters: objectSchema({ id: ID }, ["id"]),
+  },
+  {
+    name: "markdoc_suggest",
+    documentField: "id",
+    description: "Propose tracked changes the person accepts or rejects. Pass either the full revised `content` or a list of `edits` (find → replace; each find must match exactly once unless `all`).",
+    parameters: objectSchema({
+      id: ID,
+      content: { type: "string", maxLength: 2_000_000 },
+      edits: {
+        type: "array",
+        minItems: 1,
+        maxItems: 200,
+        items: objectSchema({ find: { type: "string", minLength: 1 }, replace: { type: "string" }, all: { type: "boolean" } }, ["find", "replace"]),
+      },
+      requestId: { type: "string" },
+      ifContentHash: IF_HASH,
+    }, ["id"]),
+  },
+  {
+    name: "markdoc_comment",
+    documentField: "id",
+    description: "Add a comment anchored to an exact quote, reply to a thread (threadId), resolve or reopen it, or toggle a reaction. A ```suggestion fenced block in the body proposes a rewrite of the quoted text.",
+    parameters: objectSchema({
+      id: ID,
+      action: { type: "string", enum: ["add", "reply", "resolve", "reopen", "react"], default: "add" },
+      quote: { type: "string", minLength: 1, maxLength: 2_000 },
+      threadId: { type: "string" },
+      replyId: { type: "string" },
+      body: { type: "string", minLength: 1, maxLength: 5_000 },
+      emoji: { type: "string", minLength: 1, maxLength: 16 },
+      requestId: { type: "string" },
+    }, ["id"]),
+  },
+  {
+    name: "markdoc_replace_content",
+    documentField: "id",
+    description: "Replace the whole document with new Markdown. Only when the person asked for an in-place rewrite; pass ifContentHash.",
+    parameters: objectSchema({ id: ID, content: { type: "string" }, message: { type: "string" }, ifContentHash: IF_HASH }, ["id", "content"]),
+  },
+  {
+    name: "markdoc_complete_request",
+    documentField: "documentId",
+    description: "Mark a claimed request done once your suggestions or comments are in; `summary` is one sentence for the person.",
+    parameters: objectSchema({ documentId: ID, requestId: ID, summary: { type: "string", maxLength: 2_000 } }, ["documentId", "requestId"]),
+  },
 ];
+export const canvasToolName = (markdocName) => markdocName.replace(/^markdoc_/, "markdoc_canvas_");
+const MARKDOC_EVENT_TOOLS = CANVAS_TOOL_SPECS.map((spec) => canvasToolName(spec.name));
 // Session plumbing a Markdoc turn still needs: loading deferred Markdoc tools, intent updates, and ending the turn.
 const MARKDOC_TURN_SUPPORT_TOOLS = new Set(["tool_search_tool", "report_intent", "task_complete"]);
 const MAX_PENDING_TURN_MARKERS = 64;
@@ -180,8 +245,8 @@ function quoteFor(event) {
 }
 
 /**
- * Whether a tool may run during a turn this extension started from a Markdoc event. MCP tools reach the hook with a
- * server prefix (`Markdoc-markdoc_comment`), so the Markdoc names also match as a suffix after a separator.
+ * Whether a tool may run during a turn this extension started from a Markdoc event: the markdoc_canvas_ tools this
+ * extension offers, matched bare or after a host prefix separator.
  */
 export function markdocTurnAllowsTool(name) {
   const tool = String(name ?? "");
@@ -300,7 +365,7 @@ export function instructionForEvent(event, title) {
       `instruction: ${clip(event.instruction, 2_000) || "(none)"}`,
       `quote: ${quote}`,
       `documentTitle: ${title}`,
-      "Use markdoc_claim_request first, then markdoc_read_document. Do the requested work with markdoc_suggest, markdoc_comment (action reply into threadId), or markdoc_replace_content as appropriate, passing requestId, and finish with markdoc_complete_request. If you already answered in that thread, do not repeat the work: claim and complete with a one-line summary.",
+      "Use markdoc_canvas_claim_request first, then markdoc_canvas_read_document. Do the requested work with markdoc_canvas_suggest, markdoc_canvas_comment (action reply into threadId), or markdoc_canvas_replace_content as appropriate, passing requestId, and finish with markdoc_canvas_complete_request. If you already answered in that thread, do not repeat the work: claim and complete with a one-line summary.",
     ].join("\n");
   }
   if (event.type === "mention") {
@@ -314,7 +379,7 @@ export function instructionForEvent(event, title) {
       ...(event.threadId ? [`threadId: ${event.threadId}`] : []),
       `quote: ${quote}`,
       `documentTitle: ${title}`,
-      "Use markdoc_comments to read the thread, then markdoc_comment to reply. Use markdoc_read_document and markdoc_suggest if the person asked for a document change. If a request for this thread arrives afterwards, claim it and complete it rather than answering twice.",
+      "Use markdoc_canvas_comments to read the thread, then markdoc_canvas_comment to reply. Use markdoc_canvas_read_document and markdoc_canvas_suggest if the person asked for a document change. If a request for this thread arrives afterwards, claim it and complete it rather than answering twice.",
     ].join("\n");
   }
   if (event.type === "review.created") {
@@ -327,7 +392,7 @@ export function instructionForEvent(event, title) {
       `verdict: ${clip(event.verdict, 40) || "comment"}`,
       `quote: ${quoteFor({ ...event, quote: event.summary }) || "(none)"}`,
       `documentTitle: ${title}`,
-      "Use markdoc_comments and markdoc_read_document to inspect the review, then answer with markdoc_comment or propose changes with markdoc_suggest.",
+      "Use markdoc_canvas_comments and markdoc_canvas_read_document to inspect the review, then answer with markdoc_canvas_comment or propose changes with markdoc_canvas_suggest.",
     ].join("\n");
   }
   return [
@@ -339,7 +404,7 @@ export function instructionForEvent(event, title) {
     `quote: ${quote}`,
     `comment: ${clip(event.body, 2_000) || "(none)"}`,
     `documentTitle: ${title}`,
-    "Use markdoc_comments to read the thread, then markdoc_comment to reply. Use markdoc_read_document and markdoc_suggest if the comment asks for a document change.",
+    "Use markdoc_canvas_comments to read the thread, then markdoc_canvas_comment to reply. Use markdoc_canvas_read_document and markdoc_canvas_suggest if the comment asks for a document change.",
   ].join("\n");
 }
 
@@ -677,6 +742,14 @@ function setupHtml(setup) {
         button.disabled = false;
       }
     });
+    // A panel that reloads while the browser consent is still open picks the wait back up.
+    fetch(base + "/status", { cache: "no-store" }).then((r) => r.json()).then((result) => {
+      if (result.waiting !== true || polling) return;
+      button.disabled = true;
+      if (typeof result.authorizeUrl === "string") { link.href = result.authorizeUrl; fallback.hidden = false; }
+      show("Finish signing in in your browser. This panel opens the document when you are done.");
+      void poll();
+    }).catch(() => {});
   </script>`);
 }
 
@@ -747,7 +820,7 @@ async function startSetup(setup, { exchange, connect, openExternal }) {
         return;
       }
       if (req.method === "GET" && requestUrl.pathname === `${setup.path}/status`) {
-        sendJson(res, 200, setup.shellUrl ? { url: setup.shellUrl } : setup.error ? { error: setup.error } : { waiting: Boolean(setup.pending) });
+        sendJson(res, 200, setup.shellUrl ? { url: setup.shellUrl } : setup.error ? { error: setup.error } : setup.pending ? { waiting: true, authorizeUrl: setup.pending.authorizeUrl } : { waiting: false });
         return;
       }
       if (req.method === "POST" && requestUrl.pathname === `${setup.path}/signin`) {
@@ -775,6 +848,7 @@ async function startSetup(setup, { exchange, connect, openExternal }) {
         authorize.searchParams.set("state", setup.pending.state);
         authorize.searchParams.set("code_challenge", createHash("sha256").update(verifier).digest("base64url"));
         authorize.searchParams.set("code_challenge_method", "S256");
+        setup.pending.authorizeUrl = authorize.href;
         const opened = await Promise.resolve(openExternal(authorize.href)).then(() => true, () => false);
         sendJson(res, 200, { authorizeUrl: authorize.href, opened });
         return;
@@ -1464,11 +1538,50 @@ export async function startMarkdocExtension({
     },
   });
 
+  const toolFailure = (message) => ({ textResultForLlm: message, resultType: "failure", error: message });
+  // Acts only on a document a canvas has open, with that canvas's key; the key never leaves this process otherwise.
+  const callCanvasTool = async (spec, args) => {
+    const documentId = String(args?.[spec.documentField] ?? "").trim();
+    const entry = [...instances.values()].find((candidate) => !candidate.closed && candidate.documentId === documentId);
+    if (!entry) return toolFailure(`Document ${documentId || "(none)"} is not open in the Markdoc canvas; ${canvasToolName(spec.name)} acts only on the document the canvas shows.`);
+    let response;
+    try {
+      response = await fetchImpl(`${entry.config.origin}/api/mcp`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${entry.config.token}`,
+          Accept: "application/json, text/event-stream",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: spec.name, arguments: args ?? {} } }),
+      });
+    } catch (error) {
+      return toolFailure(`Markdoc ${spec.name} could not reach ${entry.config.origin}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!response.ok) {
+      const detail = await readError(response);
+      if (response.status === 401) void entry.onAuthLost?.();
+      return toolFailure(`Markdoc ${spec.name} failed (${response.status})${detail ? `: ${detail}` : ""}`);
+    }
+    const body = await response.json().catch(() => null);
+    if (!body || body.error) return toolFailure(`Markdoc ${spec.name} failed: ${body?.error?.message ?? "unreadable response"}`);
+    const text = (body.result?.content ?? []).filter((part) => part?.type === "text").map((part) => part.text).join("\n");
+    return { textResultForLlm: text || "Done.", resultType: body.result?.isError ? "failure" : "success" };
+  };
+  const tools = CANVAS_TOOL_SPECS.map((spec) => ({
+    name: canvasToolName(spec.name),
+    description: `${spec.description} Acts as the agent signed in to the Markdoc canvas, on the document it shows; use these markdoc_canvas_ tools for Markdoc canvas events.`,
+    parameters: spec.parameters,
+    defer: "never",
+    handler: (args) => callCanvasTool(spec, args),
+  }));
+
   session = await joinSession({
     requestedEnvironmentVariables: ["MARKDOC_URL", "MARKDOC_TOKEN"],
     // No `availableTools` here: it is session-wide and would strip the person's own tools. Event turns are limited by
     // the turn guard instead.
     hooks: { onPreToolUse: (input) => sessionState.turnGuard.preToolUse(input) },
+    tools,
     canvases: [canvas],
   });
   session.on?.("assistant.turn_start", () => {

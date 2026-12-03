@@ -42,6 +42,10 @@ The extension starts a random local shell for the panel. The shell obtains a one
 
 The editor reports its view state to the panel shell only, after checking the shell's exact origin, at most four times a second. Navigation commands are accepted only from that same origin. Agent navigation never takes keyboard focus from the chat.
 
+## Agent tools
+
+The extension gives the session its own Markdoc tools: `markdoc_canvas_read_document`, `markdoc_canvas_comments`, `markdoc_canvas_comment`, `markdoc_canvas_suggest`, `markdoc_canvas_replace_content`, `markdoc_canvas_claim_request`, and `markdoc_canvas_complete_request`. They act as the signed-in **Copilot app** agent, so requests addressed to it can be claimed and answered without a separate Markdoc MCP key. They work only on the document open in the canvas; any other document is refused before a request is sent.
+
 ## Events
 
 The extension sends each request, mention, comment, and review event once. A

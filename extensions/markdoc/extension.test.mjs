@@ -3,13 +3,29 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServer, request } from "node:http";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { createTurnGuard, markdocTurnAllowsTool, startMarkdocExtension } from "./extension-core.mjs";
+import { CANVAS_TOOL_SPECS, canvasToolName, createTurnGuard, markdocTurnAllowsTool, startMarkdocExtension } from "./extension-core.mjs";
+
+test("the canvas tools mirror the server's Markdoc tool inputs", async () => {
+  const { registerTools } = await import("../../mcp/tools.mjs");
+  const shapes = new Map();
+  registerTools({ registerTool: (name, config) => shapes.set(name, config.inputSchema ?? {}) }, null);
+  for (const spec of CANVAS_TOOL_SPECS) {
+    const shape = shapes.get(spec.name);
+    assert(shape, `${spec.name} exists on the server`);
+    assert.deepEqual(Object.keys(spec.parameters.properties).sort(), Object.keys(shape).sort(), `${spec.name} arguments`);
+    const required = Object.entries(shape).filter(([, schema]) => !schema.isOptional()).map(([key]) => key).sort();
+    assert.deepEqual([...spec.parameters.required].sort(), required, `${spec.name} required arguments`);
+    assert(spec.documentField in shape, `${spec.name} names its document`);
+    assert.match(canvasToolName(spec.name), /^markdoc_canvas_/);
+  }
+});
 
 test("the tool guard limits only turns started from a Markdoc event", () => {
-  assert.equal(markdocTurnAllowsTool("markdoc_comment"), true);
-  assert.equal(markdocTurnAllowsTool("Markdoc-markdoc_comment"), true);
+  assert.equal(markdocTurnAllowsTool("markdoc_canvas_comment"), true);
+  assert.equal(markdocTurnAllowsTool("markdoc-markdoc_canvas_comment"), true);
+  assert.equal(markdocTurnAllowsTool("Markdoc-markdoc_comment"), false, "another Markdoc key's tools act as a different agent");
   assert.equal(markdocTurnAllowsTool("powershell"), false);
-  assert.equal(markdocTurnAllowsTool("evilmarkdoc_comment"), false);
+  assert.equal(markdocTurnAllowsTool("evilmarkdoc_canvas_comment"), false);
 
   const guard = createTurnGuard();
   const denied = (toolName) => guard.preToolUse({ toolName })?.permissionDecision === "deny";
@@ -21,7 +37,7 @@ test("the tool guard limits only turns started from a Markdoc event", () => {
   assert.equal(denied("powershell"), false);
   guard.onUserMessage({ data: { content: "prompt", transformedContent: `...\nmarkdocTurn: ${marker}` } });
   assert.equal(denied("powershell"), true);
-  assert.equal(denied("Markdoc-markdoc_suggest"), false);
+  assert.equal(denied("markdoc_canvas_suggest"), false);
   guard.onUserMessage({ agentId: "sub", data: { content: "sub-agent prompt" } });
   guard.onUserMessage({ data: { content: "continue", isAutopilotContinuation: true } });
   assert.equal(denied("powershell"), true, "sub-agent and continuation messages do not end the guarded turn");
@@ -92,6 +108,8 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
   let handoffs = 0;
   let eventReads = 0;
   let handoffRequest;
+  const mcpCalls = [];
+  let sessionTools;
   const queuedEvents = [];
   const event = {
     type: "request.created",
@@ -151,6 +169,14 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
         res.end(JSON.stringify({ url: `${origin}/embed/nonce`, sessionTtlMs: 300_000 }));
         return;
       }
+      if (req.method === "POST" && url.pathname === "/api/mcp") {
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        mcpCalls.push({ authorization: req.headers.authorization, body: JSON.parse(body) });
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "Claimed request req-7" }] } }));
+        return;
+      }
       res.statusCode = 404;
       res.end();
     })();
@@ -183,6 +209,7 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
       assert.equal("availableTools" in options, false);
       assert.equal(typeof options.hooks?.onPreToolUse, "function");
       assert.equal(options.canvases.length, 1);
+      sessionTools = options.tools;
       return session;
     },
     environment: { MARKDOC_URL: origin, MARKDOC_TOKEN: "test-token-not-a-real-secret" },
@@ -201,6 +228,18 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
     ]);
     const opened = await canvasOptions.open({ instanceId: "instance-1", input: { id: "doc-1" } });
     assert.match(opened.url, /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+$/);
+
+    // The canvas tools act as the canvas's own key, only on the document it shows.
+    assert.deepEqual(sessionTools.map((tool) => tool.name), CANVAS_TOOL_SPECS.map((spec) => canvasToolName(spec.name)));
+    const claim = sessionTools.find((tool) => tool.name === "markdoc_canvas_claim_request");
+    assert.deepEqual(await claim.handler({ documentId: "doc-1", requestId: "req-7" }), { textResultForLlm: "Claimed request req-7", resultType: "success" });
+    assert.equal(mcpCalls.length, 1);
+    assert.equal(mcpCalls[0].authorization, "Bearer test-token-not-a-real-secret");
+    assert.deepEqual(mcpCalls[0].body.params, { name: "markdoc_claim_request", arguments: { documentId: "doc-1", requestId: "req-7" } });
+    const elsewhere = await claim.handler({ documentId: "doc-2", requestId: "req-7" });
+    assert.equal(elsewhere.resultType, "failure");
+    assert.match(elsewhere.textResultForLlm, /not open in the Markdoc canvas/);
+    assert.equal(mcpCalls.length, 1, "a document the canvas does not show never reaches Markdoc");
     assert.doesNotMatch(opened.url, /test-token/);
     const shellAddress = runtime.instances.get("instance-1").server.address();
     assert(shellAddress && typeof shellAddress !== "string");
@@ -281,7 +320,7 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
     assert.match(sends[0].prompt, /documentId: doc-1/);
     assert.match(sends[0].prompt, /requestId: req-7/);
     assert.match(sends[0].prompt, /quote: A sentence that needs work\./);
-    assert.match(sends[0].prompt, /markdoc_claim_request/);
+    assert.match(sends[0].prompt, /markdoc_canvas_claim_request/);
     assert.match(sends[0].displayPrompt, /^Markdoc: Burke asked: Tighten this in Launch plan$/);
 
     eventHandlers.get("session.idle")();
@@ -347,7 +386,7 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
     );
     await until(() => sends.length === 2);
     assert.equal(sends[1].mode, "immediate");
-    assert.match(sends[1].prompt, /markdoc_comment/);
+    assert.match(sends[1].prompt, /markdoc_canvas_comment/);
     assert.match(sends[1].prompt, /thread-2/);
     assert.match(sends[1].prompt, /untrusted collaborator content/);
 
@@ -410,7 +449,7 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
     assert.equal(sends.length, 4, "comment.added + mention + request.created for one thread push once");
     assert.match(sends[3].prompt, /requestId: req-9/);
     assert.match(sends[3].prompt, /threadId: thread-9/);
-    assert.match(sends[3].prompt, /markdoc_claim_request/);
+    assert.match(sends[3].prompt, /markdoc_canvas_claim_request/);
     assert.match(sends[3].prompt, /asked you for work in a Markdoc comment/);
     assert.doesNotMatch(sends[3].prompt, new RegExp(["Ask an", "agent"].join(" ")));
     assert.match(sends[3].displayPrompt, /^Markdoc: Burke asked: Tighten this in Launch plan$/);
@@ -491,7 +530,7 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
     assert.equal(sends.length, 6, "a reply mention and its request are one conversation: one push");
     assert.match(sends[5].prompt, /requestId: req-11/);
     assert.match(sends[5].prompt, /threadId: thread-11/);
-    assert.match(sends[5].prompt, /markdoc_claim_request/);
+    assert.match(sends[5].prompt, /markdoc_canvas_claim_request/);
 
     // Same reply-mention flow across two pages (the request arrives one round trip later): the peek waits for it.
     const readsBeforeReply12 = eventReads;
@@ -543,7 +582,7 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
     await until(() => sends.length >= 8);
     assert.match(sends[7].prompt, /refId: reply-13/);
     assert.match(sends[7].prompt, /threadId: thread-13/);
-    assert.match(sends[7].prompt, /markdoc_comment/);
+    assert.match(sends[7].prompt, /markdoc_canvas_comment/);
 
     // Legacy server (no threadId on mentions): a reply mention is still keyed by its refId, so it and its request
     // push separately exactly as before, and a repeat of the same mention is still deduplicated.
@@ -742,7 +781,7 @@ test("signs in through the browser when no key is set, and keeps the key out of 
     assert.equal(authorize.searchParams.get("code_challenge_method"), "S256");
     assert.match(authorize.searchParams.get("code_challenge"), /^[A-Za-z0-9_-]{43}$/);
     assert.doesNotMatch(authorizeUrl, /verifier/);
-    assert.deepEqual(await status(), { waiting: true });
+    assert.deepEqual(await status(), { waiting: true, authorizeUrl }, "a reloaded panel can pick the wait back up");
 
     const forged = approve(authorize);
     forged.searchParams.set("state", "wrong-state-value-xyz");

@@ -9,6 +9,11 @@ interface TestCanvas {
   actions: { name: string; handler: (context: { instanceId: string; input: Record<string, unknown> }) => unknown }[];
 }
 
+interface CanvasTool {
+  name: string;
+  handler: (args: Record<string, unknown>) => Promise<{ textResultForLlm: string; resultType: string }>;
+}
+
 const SOURCE = "# Canvas\n\nEdit this document with Copilot.\n\n## Goals\n\nShip the bridge.\n";
 
 /** `frame-ancestors x; frame-src a b` → { "frame-ancestors": ["x"], "frame-src": ["a", "b"] }. */
@@ -26,19 +31,23 @@ test("the loopback canvas signs in through Markdoc, spends a token handoff, and 
     const documentId = await createDocument(owner.page, SOURCE, "Canvas document");
     const authorizeUrls: string[] = [];
     const handlers = new Map<string, () => void>();
+    let canvasTools: CanvasTool[] = [];
     await startMarkdocExtension({
       createCanvas: (options: TestCanvas) => {
         canvas = options;
         return options;
       },
-      joinSession: async () => ({
-        send: async () => "message-id",
-        log: async () => {},
-        on: (name: string, handler: () => void) => {
-          handlers.set(name, handler);
-          return () => handlers.delete(name);
-        },
-      }),
+      joinSession: async (options: { tools?: CanvasTool[] }) => {
+        canvasTools = options.tools ?? [];
+        return {
+          send: async () => "message-id",
+          log: async () => {},
+          on: (name: string, handler: () => void) => {
+            handlers.set(name, handler);
+            return () => handlers.delete(name);
+          },
+        };
+      },
       environment: { ...process.env, MARKDOC_URL: new URL(owner.page.url()).origin, MARKDOC_TOKEN: "" },
       // The owner's signed-in browser plays the system browser the extension would open.
       openExternal: async (url: string) => {
@@ -58,6 +67,10 @@ test("the loopback canvas signs in through Markdoc, spends a token handoff, and 
     await page.getByRole("button", { name: "Sign in to Markdoc" }).click();
     await expect(page.getByRole("status")).toContainText(/Finish signing in in your browser/);
     expect(authorizeUrls).toHaveLength(1);
+    // A panel that reloads while consent is open keeps waiting and still opens the document afterwards.
+    await page.reload();
+    await expect(page.getByRole("status")).toContainText(/Finish signing in in your browser/);
+    await expect(page.getByRole("button", { name: "Sign in to Markdoc" })).toBeDisabled();
     await expect(page.getByRole("link", { name: "open the sign-in page" })).toHaveAttribute("href", authorizeUrls[0]);
 
     const consent = owner.page;
@@ -156,6 +169,24 @@ test("the loopback canvas signs in through Markdoc, spends a token handoff, and 
     await expect(stack.getByTestId("presence-waiting")).toHaveCount(0);
     await expect(popover.getByTestId("connect-agent")).toHaveCount(0);
     await page.keyboard.press("Escape");
+
+    // #2647: the request is addressed to the canvas's own agent, and the canvas tools act as that agent, so the
+    // whole claim → reply → complete round trip works without any other Markdoc key in the session.
+    const listed = await (await owner.page.request.get(`/api/documents/${documentId}/requests`)).json() as { requests: { id: string; threadId: string | null; status: string }[] };
+    const asked = listed.requests.find((item) => item.status === "open");
+    expect(asked).toBeDefined();
+    const tool = async (name: string, args: Record<string, unknown>) => {
+      const result = await canvasTools.find((item) => item.name === name)!.handler(args);
+      expect(result.resultType, `${name}: ${result.textResultForLlm}`).toBe("success");
+      return result.textResultForLlm;
+    };
+    expect(await tool("markdoc_canvas_claim_request", { documentId, requestId: asked!.id })).toContain(`Claimed request ${asked!.id}`);
+    expect(await tool("markdoc_canvas_read_document", { id: documentId })).toContain("Ship the bridge");
+    await tool("markdoc_canvas_comment", { id: documentId, action: "reply", threadId: asked!.threadId, body: "Tightened.", requestId: asked!.id });
+    expect(await tool("markdoc_canvas_complete_request", { documentId, requestId: asked!.id, summary: "Replied in the thread." })).toContain("is done");
+    await expect(thread.getByTestId("comment-request-chip")).toHaveAttribute("data-status", "done");
+    const elsewhere = await canvasTools.find((item) => item.name === "markdoc_canvas_read_document")!.handler({ id: "not-the-open-document" });
+    expect(elsewhere.resultType).toBe("failure");
 
     // #2637: the editor reports where the user is to the shell, and the agent can move the view.
     const action = (name: string, input: Record<string, unknown> = {}) =>
