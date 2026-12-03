@@ -221,6 +221,38 @@ describe("GET /api/agent/documents/:id/events — own writes", () => {
     expect(lateInbox.events.filter((e) => e.type === "mention").map((e) => (e as unknown as { refId: string }).refId)).toEqual(["same-ms-mention"]);
   });
 
+  it("pages past a full page of mentions in one millisecond without stalling", async () => {
+    const cursor = await cursorNow();
+    const inbox = ((await (await asAgent(() => GET_ALL_EVENTS(req(`/api/agent/events`)))).json()) as Page).cursor;
+    const db = await getDb();
+    await db.execute(sql`
+      insert into notification (id, user_login, document_id, kind, ref_id, snippet, created_at)
+      select 'burst-' || g, ${owner.login.toLowerCase()}, ${docId}, 'mention', 'burst-ref-' || g, 'burst',
+             date_trunc('milliseconds', now() + interval '1 second') + (g || ' microseconds')::interval
+      from generate_series(1, 201) g`);
+    await db.execute(sql`
+      insert into notification (id, user_login, document_id, kind, ref_id, snippet, created_at)
+      values ('burst-after', ${owner.login.toLowerCase()}, ${docId}, 'mention', 'burst-ref-after', 'after', now() + interval '2 seconds')`);
+    const refsOf = (p: Page) => p.events.filter((e) => e.type === "mention").map((e) => (e as unknown as { refId: string }).refId);
+
+    const readers: [string, (since: string) => Promise<Page>][] = [
+      [cursor, (since) => watch(`?since=${since}`)],
+      [inbox, async (since) => (await (await asAgent(() => GET_ALL_EVENTS(req(`/api/agent/events?since=${since}`)))).json()) as Page],
+    ];
+    for (const [start, read] of readers) {
+      const seen: string[] = [];
+      let since = start;
+      for (let i = 0; i < 4 && !seen.includes("burst-ref-after"); i++) {
+        const page = await read(since);
+        seen.push(...refsOf(page));
+        since = page.cursor;
+      }
+      expect(seen).toContain("burst-ref-after");
+      expect(seen).toHaveLength(202);
+      expect(new Set(seen).size).toBe(202);
+    }
+  });
+
   it("parses includeSelf and explains content changes from recorded writes", () => {
     expect(events.parseIncludeSelf("1")).toBe(true);
     expect(events.parseIncludeSelf("true")).toBe(true);

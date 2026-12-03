@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import { createTwoFilesPatch } from "diff";
 import { getDb, schema } from "@/server/db";
 import { effectiveRoleSql } from "@/server/document-access";
@@ -23,18 +23,19 @@ const TEXT_CACHE_PER_DOC = 4;
  * already returned (`ids`) are skipped by `takeRow`, so a full page cannot drop a later row in the same
  * millisecond. A legacy cursor without boundary ids moves past the whole millisecond instead.
  */
-function afterCursor(column: Parameters<typeof gte>[0], ms: number, ids: string[] | null) {
-  return gte(column, new Date(ids === null ? ms + 1 : ms));
+function afterCursor(column: Parameters<typeof gte>[0], idColumn: Parameters<typeof notInArray>[0], ms: number, ids: string[] | null) {
+  // Already-returned boundary rows are excluded before LIMIT, so a full page of them cannot stall the cursor.
+  return ids === null ? gte(column, new Date(ms + 1)) : and(gte(column, new Date(ms)), ids.length > 0 ? notInArray(idColumn, ids) : undefined);
 }
 
 /** Whether a row is new to the cursor; when it is, records it as the high-water mark of `next`. */
-function takeRow(cursorMs: number, cursorIds: string[] | null, next: { ms: number; ids: string[] }, row: { id: string; createdAt: Date }): boolean {
+function takeRow(cursorMs: number, cursorIds: string[] | null, next: { ms: number; ids: string[] | null }, row: { id: string; createdAt: Date }): boolean {
   const ms = row.createdAt.getTime();
   if (ms === cursorMs && cursorIds?.includes(row.id)) return false;
   if (ms > next.ms) {
     next.ms = ms;
     next.ids = [row.id];
-  } else if (ms === next.ms && !next.ids.includes(row.id)) next.ids.push(row.id);
+  } else if (ms === next.ms && next.ids && !next.ids.includes(row.id)) next.ids.push(row.id);
   return true;
 }
 
@@ -489,7 +490,7 @@ export async function collectDocumentEvents(docId: string, user: SessionUser & {
     ? await db
         .select()
         .from(schema.notifications)
-        .where(and(eq(schema.notifications.userLogin, login), eq(schema.notifications.documentId, docId), eq(schema.notifications.kind, "mention"), afterCursor(schema.notifications.createdAt, cursor.n, cursor.ni)))
+        .where(and(eq(schema.notifications.userLogin, login), eq(schema.notifications.documentId, docId), eq(schema.notifications.kind, "mention"), afterCursor(schema.notifications.createdAt, schema.notifications.id, cursor.n, cursor.ni)))
         .orderBy(asc(schema.notifications.createdAt), asc(schema.notifications.id))
         .limit(200)
     : [];
@@ -500,7 +501,7 @@ export async function collectDocumentEvents(docId: string, user: SessionUser & {
   const hash = contentHash(live.clean);
   rememberText(docId, hash, live.clean);
   next.h = hash;
-  const nextN = { ms: next.n, ids: [...(cursor.ni ?? [])] };
+  const nextN = { ms: next.n, ids: cursor.ni && [...cursor.ni] };
   for (const m of mentions) {
     if (!takeRow(cursor.n, cursor.ni, nextN, m)) continue;
     events.push(mentionEvent(m, live.title || null, live.threads.get(m.refId) ?? null, login!, user));
@@ -549,7 +550,7 @@ export async function collectUserEvents(user: SessionUser & { agent?: string }, 
         and(
           eq(schema.notifications.userLogin, login),
           eq(schema.notifications.kind, "mention"),
-          afterCursor(schema.notifications.createdAt, cursor.n, cursor.ni),
+          afterCursor(schema.notifications.createdAt, schema.notifications.id, cursor.n, cursor.ni),
           isNull(schema.documents.deletedAt),
           sql`${mentionAccess.role} is not null`,
         ),
@@ -565,7 +566,7 @@ export async function collectUserEvents(user: SessionUser & { agent?: string }, 
       const { resolveCommentThreads } = await import("@/server/livedoc");
       for (const [documentId, refIds] of refsByDoc) threads.set(documentId, await resolveCommentThreads(documentId, refIds));
     }
-    const nextN = { ms: next.n, ids: [...(cursor.ni ?? [])] };
+    const nextN = { ms: next.n, ids: cursor.ni && [...cursor.ni] };
     for (const { n, title } of mentions) {
       if (!takeRow(cursor.n, cursor.ni, nextN, n)) continue;
       events.push(mentionEvent(n, title, threads.get(n.documentId)?.get(n.refId) ?? null, login, user));
@@ -610,7 +611,7 @@ export async function collectUserEvents(user: SessionUser & { agent?: string }, 
     .leftJoin(schema.users, eq(schema.users.id, schema.agentRequests.userId))
     .where(
       and(
-        afterCursor(schema.agentRequests.createdAt, cursor.r, cursor.ri),
+        afterCursor(schema.agentRequests.createdAt, schema.agentRequests.id, cursor.r, cursor.ri),
         inArray(schema.agentRequests.status, ["open", "claimed"]),
         sql`${schema.documents.deletedAt} is null`,
         sql`${memberAccess.role} is not null`,
@@ -619,7 +620,7 @@ export async function collectUserEvents(user: SessionUser & { agent?: string }, 
     )
     .orderBy(asc(schema.agentRequests.createdAt), asc(schema.agentRequests.id))
     .limit(200);
-  const nextR = { ms: next.r, ids: [...(cursor.ri ?? [])] };
+  const nextR = { ms: next.r, ids: cursor.ri && [...cursor.ri] };
   for (const { request, title, userName, userLogin } of requests) {
     if (!takeRow(cursor.r, cursor.ri, nextR, request)) continue;
     events.push({

@@ -974,8 +974,8 @@ test("backs off on 429 using Retry-After, reports an outage once, and never tigh
           res.setHeader("Retry-After", "1");
           return res.end(JSON.stringify({ error: "Rate limit exceeded. Retry in 1 s.", retryAfter: 1 }));
         }
-        // A long poll that comes back early with nothing new (#2648).
-        await delay(150);
+        // A long poll that comes back early with nothing new (#2648), faster than minPollMs so pacing is exercised.
+        await delay(30);
         if (!res.destroyed) res.end(JSON.stringify({ cursor: `c${reads}`, events: [] }));
         return;
       }
