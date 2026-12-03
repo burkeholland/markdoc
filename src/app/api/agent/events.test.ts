@@ -1,4 +1,5 @@
 import { describe, expect, it, beforeAll, vi } from "vitest";
+import { sql } from "drizzle-orm";
 
 process.env.PGLITE_DATA_DIR = "memory://";
 process.env.AUTH_SECRET = "test-secret-test-secret-test-secret";
@@ -185,6 +186,28 @@ describe("GET /api/agent/documents/:id/events — own writes", () => {
     const page = (await response.json()) as Page;
     expect(page.events.filter((event) => event.type === "mention").map((event) => event.documentId).sort()).toEqual([linkedDoc.id, sharedDoc.id].sort());
     expect(page.events.some((event) => event.documentId === privateDoc.id)).toBe(false);
+  });
+
+  it("does not return a mention again once the cursor passed it, even with sub-millisecond timestamps (#2648)", async () => {
+    const cursor = await cursorNow();
+    const inbox = ((await (await asAgent(() => GET_ALL_EVENTS(req(`/api/agent/events`)))).json()) as Page).cursor;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await notify({ userLogin: owner.login, documentId: docId, kind: "mention", actorLogin: cam.login, refId: "sub-ms-mention", snippet: "@olive/Copilot-CLI look" });
+    // Postgres keeps microseconds; the cursor keeps milliseconds.
+    const db = await getDb();
+    await db.execute(sql`update notification set created_at = date_trunc('milliseconds', created_at) + interval '906 microseconds' where ref_id = 'sub-ms-mention'`);
+
+    const page = await watch(`?since=${cursor}`);
+    expect(page.events.map((e) => e.type)).toContain("mention");
+    const t = Date.now();
+    const again = await watch(`?since=${page.cursor}&wait=1`);
+    expect(again.events).toEqual([]);
+    expect(Date.now() - t).toBeGreaterThanOrEqual(900);
+
+    const first = (await (await asAgent(() => GET_ALL_EVENTS(req(`/api/agent/events?since=${inbox}`)))).json()) as Page;
+    expect(first.events.map((e) => e.type)).toContain("mention");
+    const next = (await (await asAgent(() => GET_ALL_EVENTS(req(`/api/agent/events?since=${first.cursor}`)))).json()) as Page;
+    expect(next.events).toEqual([]);
   });
 
   it("parses includeSelf and explains content changes from recorded writes", () => {

@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, gte, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
 import { createTwoFilesPatch } from "diff";
 import { getDb, schema } from "@/server/db";
 import { effectiveRoleSql } from "@/server/document-access";
@@ -15,6 +15,15 @@ export const WAIT_MAX_S = 55;
 /** A unified diff longer than this many lines is truncated (the agent can re-read the document). */
 export const DIFF_MAX_LINES = 200;
 const TEXT_CACHE_PER_DOC = 4;
+
+/**
+ * Rows created after the millisecond cursor `ms`. Cursors hold JavaScript milliseconds but Postgres keeps
+ * microseconds, so `created_at > ms` would match the row the cursor came from (12:00:00.521906 > 12:00:00.521)
+ * forever and a long poll would never wait (#2648).
+ */
+function afterMs(column: Parameters<typeof gte>[0], ms: number) {
+  return gte(column, new Date(ms + 1));
+}
 
 export class InvalidCursorError extends Error {
   constructor() {
@@ -461,7 +470,7 @@ export async function collectDocumentEvents(docId: string, user: SessionUser & {
     ? await db
         .select()
         .from(schema.notifications)
-        .where(and(eq(schema.notifications.userLogin, login), eq(schema.notifications.documentId, docId), eq(schema.notifications.kind, "mention"), gt(schema.notifications.createdAt, new Date(cursor.n))))
+        .where(and(eq(schema.notifications.userLogin, login), eq(schema.notifications.documentId, docId), eq(schema.notifications.kind, "mention"), afterMs(schema.notifications.createdAt, cursor.n)))
         .orderBy(asc(schema.notifications.createdAt))
         .limit(200)
     : [];
@@ -515,7 +524,7 @@ export async function collectUserEvents(user: SessionUser & { agent?: string }, 
         and(
           eq(schema.notifications.userLogin, login),
           eq(schema.notifications.kind, "mention"),
-          gt(schema.notifications.createdAt, new Date(cursor.n)),
+          afterMs(schema.notifications.createdAt, cursor.n),
           isNull(schema.documents.deletedAt),
           sql`${mentionAccess.role} is not null`,
         ),
@@ -573,7 +582,7 @@ export async function collectUserEvents(user: SessionUser & { agent?: string }, 
     .leftJoin(schema.users, eq(schema.users.id, schema.agentRequests.userId))
     .where(
       and(
-        gt(schema.agentRequests.createdAt, new Date(cursor.r)),
+        afterMs(schema.agentRequests.createdAt, cursor.r),
         inArray(schema.agentRequests.status, ["open", "claimed"]),
         sql`${schema.documents.deletedAt} is null`,
         sql`${memberAccess.role} is not null`,

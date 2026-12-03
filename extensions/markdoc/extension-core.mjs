@@ -87,7 +87,8 @@ const SELECTION_TEXT_LIMIT = 2_000;
 const COMMAND_TIMEOUT_MS = 8_000;
 const COMMAND_POLL_WAIT_MS = 20_000;
 const PRESENCE_INTERVAL_MS = 60_000;
-const RETRY_DELAY_MS = 2_000;
+/** Event-watch retry timing: jittered exponential backoff from `retryBaseMs` up to `retryMaxMs`, and never sooner than a 429's Retry-After. */
+export const DEFAULT_POLL_TIMING = Object.freeze({ retryBaseMs: 5_000, retryMaxMs: 120_000, minPollMs: 1_000 });
 const MAX_SEEN_EVENTS = 2_048;
 // A comment that mentions an agent is followed by its request one round trip later (#1075); wait this long for it.
 const REQUEST_PEEK_WAIT_S = 2;
@@ -129,9 +130,29 @@ async function markdocJson(fetchImpl, config, path, init = {}) {
   const response = await fetchImpl(`${config.origin}${path}`, { ...init, headers });
   if (!response.ok) {
     const detail = await readError(response);
-    throw new Error(`Markdoc ${init.method ?? "GET"} ${path} failed (${response.status})${detail ? `: ${detail}` : ""}`);
+    const error = new Error(`Markdoc ${init.method ?? "GET"} ${path} failed (${response.status})${detail ? `: ${detail}` : ""}`);
+    error.status = response.status;
+    error.retryAfterS = retryAfterSeconds(response, detail);
+    throw error;
   }
   return response.json();
+}
+
+/** Seconds a refusal asks the caller to wait: the JSON `retryAfter`, else the `Retry-After` header; null when neither says. */
+export function retryAfterSeconds(response, detail) {
+  let fromBody;
+  try {
+    fromBody = Number(JSON.parse(detail)?.retryAfter);
+  } catch {
+    fromBody = NaN;
+  }
+  if (Number.isFinite(fromBody) && fromBody > 0) return fromBody;
+  const header = response.headers?.get?.("retry-after");
+  if (!header) return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds > 0) return seconds;
+  const at = Date.parse(header);
+  return Number.isFinite(at) && at > Date.now() ? Math.ceil((at - Date.now()) / 1000) : null;
 }
 
 function postJson(fetchImpl, config, path, body, signal) {
@@ -1087,18 +1108,23 @@ async function stopTracking(entry) {
 
 async function pollEvents(entry, session, fetchImpl, sessionState, revision, signal) {
   const documentId = entry.documentId;
+  const timing = sessionState.pollTiming ?? DEFAULT_POLL_TIMING;
   const current = () => !entry.closed && !signal.aborted && entry.revision === revision;
   const fetchPage = (since, waitS) => {
     const query = new URLSearchParams({ wait: String(waitS) });
     if (since) query.set("since", since);
     return markdocJson(fetchImpl, entry.config, `/api/agent/documents/${encodeURIComponent(documentId)}/events?${query}`, { signal });
   };
+  // Failures in a row. An outage is reported to the person once, however many retries it takes; recovery is silent.
+  let failures = 0;
   while (current()) {
+    const startedAt = Date.now();
+    let pushed = 0;
     try {
       const page = await fetchPage(entry.cursor, 55);
       if (!current()) break;
       let cursor = page.cursor;
-      let events = (Array.isArray(page.events) ? page.events : []).filter((event) => pushable(event, entry));
+      let events = (Array.isArray(page.events) ? page.events : []).filter((event) => pushable(event, entry) && !entry.seen.has(eventKey(event)));
       // A comment that mentions this agent is one ask, but its request arrives one round trip later. Wait briefly for
       // it so the person gets a single, claimable push instead of a mention push and then a request push.
       if (cursor && awaitsRequest(events)) {
@@ -1128,8 +1154,14 @@ async function pollEvents(entry, session, fetchImpl, sessionState, revision, sig
         }
         if (!current()) break;
         for (const key of eventKeys(event)) rememberEvent(entry, key);
+        pushed += 1;
       }
       if (current()) entry.cursor = cursor;
+      failures = 0;
+
+      // A long poll that comes straight back with nothing new must not turn into a tight loop.
+      const elapsed = Date.now() - startedAt;
+      if (pushed === 0 && elapsed < timing.minPollMs && current()) await sleep(timing.minPollMs - elapsed, signal);
     } catch (error) {
       if (signal.aborted || error?.name === "AbortError") break;
       if (authRejected(error) && entry.onAuthLost) {
@@ -1137,8 +1169,15 @@ async function pollEvents(entry, session, fetchImpl, sessionState, revision, sig
         void entry.onAuthLost();
         break;
       }
-      await logFailure(session, `Markdoc event watch failed for ${entry.documentId}`, error);
-      await sleep(RETRY_DELAY_MS, signal);
+      failures += 1;
+      const backoff = Math.min(timing.retryBaseMs * 2 ** (failures - 1), timing.retryMaxMs);
+      // Jitter keeps several watchers on one key from retrying in step.
+      const delay = Math.max(backoff, (error?.retryAfterS ?? 0) * 1000) * (1 + Math.random() * 0.25);
+      if (failures === 1) {
+        const detail = error?.status === 429 ? "Markdoc is rate limiting this sign-in" : error instanceof Error ? error.message.replace(/\?\S*/, "") : String(error);
+        await session.log?.(`Markdoc event watch paused for ${entry.documentId}: ${detail}. Retrying quietly.`, { level: "warning" });
+      }
+      await sleep(delay, signal);
     }
   }
 }
@@ -1186,6 +1225,7 @@ export async function startMarkdocExtension({
   fetchImpl = globalThis.fetch,
   environment = process.env,
   openExternal = openExternalDefault,
+  pollTiming = {},
 } = {}) {
   if (typeof createCanvas !== "function" || typeof joinSession !== "function") {
     throw new TypeError("createCanvas and joinSession are required");
@@ -1196,7 +1236,7 @@ export async function startMarkdocExtension({
   const setups = new Map();
   // The key from signing in. Memory only: it ends with this extension process.
   let connectedConfig = null;
-  const sessionState = { idle: false, turnGuard: createTurnGuard() };
+  const sessionState = { idle: false, turnGuard: createTurnGuard(), pollTiming: { ...DEFAULT_POLL_TIMING, ...pollTiming } };
   let lifecycleQueue = Promise.resolve();
   let session;
 
