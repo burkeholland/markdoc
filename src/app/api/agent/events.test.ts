@@ -1,4 +1,5 @@
 import { describe, expect, it, beforeAll, vi } from "vitest";
+import { sql } from "drizzle-orm";
 
 process.env.PGLITE_DATA_DIR = "memory://";
 process.env.AUTH_SECRET = "test-secret-test-secret-test-secret";
@@ -185,6 +186,75 @@ describe("GET /api/agent/documents/:id/events — own writes", () => {
     const page = (await response.json()) as Page;
     expect(page.events.filter((event) => event.type === "mention").map((event) => event.documentId).sort()).toEqual([linkedDoc.id, sharedDoc.id].sort());
     expect(page.events.some((event) => event.documentId === privateDoc.id)).toBe(false);
+  });
+
+  it("does not return a mention again once the cursor passed it, even with sub-millisecond timestamps (#2648)", async () => {
+    const cursor = await cursorNow();
+    const inbox = ((await (await asAgent(() => GET_ALL_EVENTS(req(`/api/agent/events`)))).json()) as Page).cursor;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await notify({ userLogin: owner.login, documentId: docId, kind: "mention", actorLogin: cam.login, refId: "sub-ms-mention", snippet: "@olive/Copilot-CLI look" });
+    // Postgres keeps microseconds; the cursor keeps milliseconds.
+    const db = await getDb();
+    await db.execute(sql`update notification set created_at = date_trunc('milliseconds', created_at) + interval '906 microseconds' where ref_id = 'sub-ms-mention'`);
+
+    const page = await watch(`?since=${cursor}`);
+    expect(page.events.map((e) => e.type)).toContain("mention");
+    const t = Date.now();
+    const again = await watch(`?since=${page.cursor}&wait=1`);
+    expect(again.events).toEqual([]);
+    expect(Date.now() - t).toBeGreaterThanOrEqual(900);
+
+    const first = (await (await asAgent(() => GET_ALL_EVENTS(req(`/api/agent/events?since=${inbox}`)))).json()) as Page;
+    expect(first.events.map((e) => e.type)).toContain("mention");
+    const next = (await (await asAgent(() => GET_ALL_EVENTS(req(`/api/agent/events?since=${first.cursor}`)))).json()) as Page;
+    expect(next.events).toEqual([]);
+
+    // A later mention in the same millisecond as the cursor is still delivered, once.
+    await notify({ userLogin: owner.login, documentId: docId, kind: "mention", actorLogin: cam.login, refId: "same-ms-mention", snippet: "@olive/Copilot-CLI also" });
+    await db.execute(
+      sql`update notification set created_at = (select date_trunc('milliseconds', created_at) + interval '950 microseconds' from notification where ref_id = 'sub-ms-mention') where ref_id = 'same-ms-mention'`,
+    );
+    const late = await watch(`?since=${again.cursor}`);
+    expect(late.events.filter((e) => e.type === "mention").map((e) => (e as unknown as { refId: string }).refId)).toEqual(["same-ms-mention"]);
+    expect((await watch(`?since=${late.cursor}`)).events).toEqual([]);
+    const lateInbox = (await (await asAgent(() => GET_ALL_EVENTS(req(`/api/agent/events?since=${next.cursor}`)))).json()) as Page;
+    expect(lateInbox.events.filter((e) => e.type === "mention").map((e) => (e as unknown as { refId: string }).refId)).toEqual(["same-ms-mention"]);
+  });
+
+  it("pages past a full page of mentions in one millisecond without stalling", async () => {
+    const cursor = await cursorNow();
+    const inbox = ((await (await asAgent(() => GET_ALL_EVENTS(req(`/api/agent/events`)))).json()) as Page).cursor;
+    const db = await getDb();
+    await db.execute(sql`
+      insert into notification (id, user_login, document_id, kind, ref_id, snippet, created_at)
+      select 'burst-' || g, ${owner.login.toLowerCase()}, ${docId}, 'mention', 'burst-ref-' || g, 'burst',
+             date_trunc('milliseconds', now() + interval '1 second') + (g || ' microseconds')::interval
+      from generate_series(1, 201) g`);
+    await db.execute(sql`
+      insert into notification (id, user_login, document_id, kind, ref_id, snippet, created_at)
+      values ('burst-after', ${owner.login.toLowerCase()}, ${docId}, 'mention', 'burst-ref-after', 'after', now() + interval '2 seconds')`);
+    const refsOf = (p: Page) => p.events.filter((e) => e.type === "mention").map((e) => (e as unknown as { refId: string }).refId);
+
+    const readers: [string, (since: string) => Promise<Page>][] = [
+      [cursor, (since) => watch(`?since=${since}`)],
+      [inbox, async (since) => (await (await asAgent(() => GET_ALL_EVENTS(req(`/api/agent/events?since=${since}`)))).json()) as Page],
+    ];
+    for (const [start, read] of readers) {
+      const seen: string[] = [];
+      let since = start;
+      for (let i = 0; i < 4 && !seen.includes("burst-ref-after"); i++) {
+        const page = await read(since);
+        seen.push(...refsOf(page));
+        since = page.cursor;
+      }
+      expect(seen).toContain("burst-ref-after");
+      expect(seen).toHaveLength(202);
+      expect(new Set(seen).size).toBe(202);
+
+      // notify() keeps the id but moves the time forward when an edit re-addresses the mention; it is delivered again.
+      await db.execute(sql`update notification set created_at = created_at + interval '1 second' where id = 'burst-after'`);
+      expect(refsOf(await read(since))).toEqual(["burst-ref-after"]);
+    }
   });
 
   it("parses includeSelf and explains content changes from recorded writes", () => {

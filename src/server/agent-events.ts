@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, gte, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import { createTwoFilesPatch } from "diff";
 import { getDb, schema } from "@/server/db";
 import { effectiveRoleSql } from "@/server/document-access";
@@ -15,6 +15,31 @@ export const WAIT_MAX_S = 55;
 /** A unified diff longer than this many lines is truncated (the agent can re-read the document). */
 export const DIFF_MAX_LINES = 200;
 const TEXT_CACHE_PER_DOC = 4;
+
+/**
+ * Rows not yet returned by a millisecond cursor. Cursors hold JavaScript milliseconds but Postgres keeps
+ * microseconds, so `created_at > ms` would match the row the cursor came from (12:00:00.521906 > 12:00:00.521)
+ * forever and a long poll would never wait (#2648). Rows in the boundary millisecond are re-read and the ones
+ * already returned (`ids`) are skipped by `takeRow`, so a full page cannot drop a later row in the same
+ * millisecond. A legacy cursor without boundary ids moves past the whole millisecond instead.
+ */
+function afterCursor(column: Parameters<typeof gte>[0], idColumn: Parameters<typeof notInArray>[0], ms: number, ids: string[] | null) {
+  // Already-returned boundary rows are excluded before LIMIT, so a full page of them cannot stall the cursor.
+  // Only inside the boundary millisecond: notify() keeps a row's id when it moves its time forward.
+  if (ids === null || ids.length === 0) return gte(column, new Date(ids === null ? ms + 1 : ms));
+  return and(gte(column, new Date(ms)), or(gte(column, new Date(ms + 1)), notInArray(idColumn, ids)));
+}
+
+/** Whether a row is new to the cursor; when it is, records it as the high-water mark of `next`. */
+function takeRow(cursorMs: number, cursorIds: string[] | null, next: { ms: number; ids: string[] | null }, row: { id: string; createdAt: Date }): boolean {
+  const ms = row.createdAt.getTime();
+  if (ms === cursorMs && cursorIds?.includes(row.id)) return false;
+  if (ms > next.ms) {
+    next.ms = ms;
+    next.ids = [row.id];
+  } else if (ms === next.ms && next.ids && !next.ids.includes(row.id)) next.ids.push(row.id);
+  return true;
+}
 
 export class InvalidCursorError extends Error {
   constructor() {
@@ -63,8 +88,12 @@ interface CursorState {
   ids: string[];
   /** Epoch ms of the newest notification returned. */
   n: number;
+  /** Notifications returned at exactly `n`; null for a legacy cursor. */
+  ni: string[] | null;
   /** Epoch ms of the newest agent request returned. */
   r: number;
+  /** Agent requests returned at exactly `r`; null for a legacy cursor. */
+  ri: string[] | null;
   /** Clean-content hash at the last response (single-document watch only). */
   h: string | null;
 }
@@ -82,7 +111,9 @@ export function decodeCursor(cursor: string | null | undefined): CursorState | n
       a: parsed.a,
       ids: Array.isArray(parsed.ids) ? parsed.ids.filter((x): x is string => typeof x === "string") : [],
       n: typeof parsed.n === "number" ? parsed.n : parsed.a,
+      ni: Array.isArray(parsed.ni) ? parsed.ni.filter((x): x is string => typeof x === "string") : null,
       r: typeof parsed.r === "number" ? parsed.r : parsed.a,
+      ri: Array.isArray(parsed.ri) ? parsed.ri.filter((x): x is string => typeof x === "string") : null,
       h: typeof parsed.h === "string" ? parsed.h : null,
     };
   } catch {
@@ -431,7 +462,7 @@ export async function collectDocumentEvents(docId: string, user: SessionUser & {
     const live = await readLiveText(docId);
     const hash = contentHash(live.clean);
     rememberText(docId, hash, live.clean);
-    return { cursor: encodeCursor({ a: now.getTime(), ids: [], n: now.getTime(), r: now.getTime(), h: hash }), events: [] };
+    return { cursor: encodeCursor({ a: now.getTime(), ids: [], n: now.getTime(), ni: [], r: now.getTime(), ri: [], h: hash }), events: [] };
   }
 
   const db = await getDb();
@@ -461,8 +492,8 @@ export async function collectDocumentEvents(docId: string, user: SessionUser & {
     ? await db
         .select()
         .from(schema.notifications)
-        .where(and(eq(schema.notifications.userLogin, login), eq(schema.notifications.documentId, docId), eq(schema.notifications.kind, "mention"), gt(schema.notifications.createdAt, new Date(cursor.n))))
-        .orderBy(asc(schema.notifications.createdAt))
+        .where(and(eq(schema.notifications.userLogin, login), eq(schema.notifications.documentId, docId), eq(schema.notifications.kind, "mention"), afterCursor(schema.notifications.createdAt, schema.notifications.id, cursor.n, cursor.ni)))
+        .orderBy(asc(schema.notifications.createdAt), asc(schema.notifications.id))
         .limit(200)
     : [];
 
@@ -472,8 +503,9 @@ export async function collectDocumentEvents(docId: string, user: SessionUser & {
   const hash = contentHash(live.clean);
   rememberText(docId, hash, live.clean);
   next.h = hash;
+  const nextN = { ms: next.n, ids: cursor.ni && [...cursor.ni] };
   for (const m of mentions) {
-    next.n = Math.max(next.n, m.createdAt.getTime());
+    if (!takeRow(cursor.n, cursor.ni, nextN, m)) continue;
     events.push(mentionEvent(m, live.title || null, live.threads.get(m.refId) ?? null, login!, user));
   }
 
@@ -485,7 +517,12 @@ export async function collectDocumentEvents(docId: string, user: SessionUser & {
     const d = previous === null ? null : unifiedDiff(previous, live.clean, `${live.title || "document"}.md`);
     events.push({ type: "content.changed", documentId: docId, contentHash: hash, previousHash: cursor.h, diff: d?.diff ?? null, truncated: d?.truncated ?? false, actor, at: now.toISOString() });
   }
-  next.r = Math.max(next.r, now.getTime());
+  next.n = nextN.ms;
+  next.ni = nextN.ids;
+  if (now.getTime() > next.r) {
+    next.r = now.getTime();
+    next.ri = [];
+  }
   const kept = keep(events, opts);
   await resolveLogins(kept);
   kept.sort((x, y) => x.at.localeCompare(y.at));
@@ -498,7 +535,7 @@ export async function collectDocumentEvents(docId: string, user: SessionUser & {
  * on documents they own or collaborate on. Content changes are not included.
  */
 export async function collectUserEvents(user: SessionUser & { agent?: string }, cursor: CursorState | null, opts: WatchOptions = {}, now = new Date()): Promise<EventsPage> {
-  if (!cursor) return { cursor: encodeCursor({ a: now.getTime(), ids: [], n: now.getTime(), r: now.getTime(), h: null }), events: [] };
+  if (!cursor) return { cursor: encodeCursor({ a: now.getTime(), ids: [], n: now.getTime(), ni: [], r: now.getTime(), ri: [], h: null }), events: [] };
   const db = await getDb();
   const events: AgentEvent[] = [];
   const next: CursorState = { ...cursor, h: null };
@@ -515,12 +552,12 @@ export async function collectUserEvents(user: SessionUser & { agent?: string }, 
         and(
           eq(schema.notifications.userLogin, login),
           eq(schema.notifications.kind, "mention"),
-          gt(schema.notifications.createdAt, new Date(cursor.n)),
+          afterCursor(schema.notifications.createdAt, schema.notifications.id, cursor.n, cursor.ni),
           isNull(schema.documents.deletedAt),
           sql`${mentionAccess.role} is not null`,
         ),
       )
-      .orderBy(asc(schema.notifications.createdAt))
+      .orderBy(asc(schema.notifications.createdAt), asc(schema.notifications.id))
       .limit(200);
     // The thread behind each mentioned comment or reply: one read per distinct document on the page, nothing cached.
     const refsByDoc = new Map<string, string[]>();
@@ -531,10 +568,13 @@ export async function collectUserEvents(user: SessionUser & { agent?: string }, 
       const { resolveCommentThreads } = await import("@/server/livedoc");
       for (const [documentId, refIds] of refsByDoc) threads.set(documentId, await resolveCommentThreads(documentId, refIds));
     }
+    const nextN = { ms: next.n, ids: cursor.ni && [...cursor.ni] };
     for (const { n, title } of mentions) {
-      next.n = Math.max(next.n, n.createdAt.getTime());
+      if (!takeRow(cursor.n, cursor.ni, nextN, n)) continue;
       events.push(mentionEvent(n, title, threads.get(n.documentId)?.get(n.refId) ?? null, login, user));
     }
+    next.n = nextN.ms;
+    next.ni = nextN.ids;
   }
 
   const selfId = selfActorId(user);
@@ -573,17 +613,18 @@ export async function collectUserEvents(user: SessionUser & { agent?: string }, 
     .leftJoin(schema.users, eq(schema.users.id, schema.agentRequests.userId))
     .where(
       and(
-        gt(schema.agentRequests.createdAt, new Date(cursor.r)),
+        afterCursor(schema.agentRequests.createdAt, schema.agentRequests.id, cursor.r, cursor.ri),
         inArray(schema.agentRequests.status, ["open", "claimed"]),
         sql`${schema.documents.deletedAt} is null`,
         sql`${memberAccess.role} is not null`,
         addressedToMe ? or(ownUnaddressed, addressedToMe) : ownUnaddressed,
       ),
     )
-    .orderBy(asc(schema.agentRequests.createdAt))
+    .orderBy(asc(schema.agentRequests.createdAt), asc(schema.agentRequests.id))
     .limit(200);
+  const nextR = { ms: next.r, ids: cursor.ri && [...cursor.ri] };
   for (const { request, title, userName, userLogin } of requests) {
-    next.r = Math.max(next.r, request.createdAt.getTime());
+    if (!takeRow(cursor.r, cursor.ri, nextR, request)) continue;
     events.push({
       type: "request.created",
       documentId: request.documentId,
@@ -600,6 +641,8 @@ export async function collectUserEvents(user: SessionUser & { agent?: string }, 
       at: request.createdAt.toISOString(),
     });
   }
+  next.r = nextR.ms;
+  next.ri = nextR.ids;
   if (reviews.length < 500 && next.a < now.getTime()) {
     next.a = now.getTime();
     next.ids = [];

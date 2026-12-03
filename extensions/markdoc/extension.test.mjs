@@ -943,3 +943,91 @@ test("defaults to markdoc.app and keeps MARKDOC_TOKEN as an override", { timeout
   await assert.rejects(canvasOptions.open({ instanceId: "env", input: { id: "doc-1" } }), /503/);
   assert.match(requested[0], /^https:\/\/markdoc\.app\//, "a token alone talks to markdoc.app");
 });
+
+test("backs off on 429 using Retry-After, reports an outage once, and never tight-loops across panels", { timeout: 60_000 }, async () => {
+  let reads = 0;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let refuse = 2;
+  const readTimes = [];
+  const markdoc = createServer((req, res) => {
+    void (async () => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      res.setHeader("Content-Type", "application/json");
+      if (url.pathname === "/api/documents/doc-1") return res.end(JSON.stringify({ document: { id: "doc-1", title: "Plan" }, role: "owner" }));
+      if (url.pathname === "/api/me") return res.end(JSON.stringify({ user: { login: "burke" }, agent: "Copilot app", agentMention: { slug: "Copilot-app", unique: true }, scope: "comment", documentIds: ["doc-1"] }));
+      if (url.pathname === "/api/agent/documents/doc-1/presence") return res.end(JSON.stringify({ ok: true }));
+      if (url.pathname === "/api/embed/handoff") return res.end(JSON.stringify({ url: `${origin}/embed/nonce`, sessionTtlMs: 300_000 }));
+      if (url.pathname === "/api/agent/documents/doc-1/events") {
+        reads += 1;
+        readTimes.push(Date.now());
+        // Counted until the response closes (sent or aborted), so overlapping polls from one panel show up.
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        res.once("close", () => {
+          inFlight -= 1;
+        });
+        if (!url.searchParams.get("since")) return res.end(JSON.stringify({ cursor: "c0", events: [] }));
+        if (refuse > 0) {
+          refuse -= 1;
+          res.statusCode = 429;
+          res.setHeader("Retry-After", "1");
+          return res.end(JSON.stringify({ error: "Rate limit exceeded. Retry in 1 s.", retryAfter: 1 }));
+        }
+        // A long poll that comes back early with nothing new (#2648), faster than minPollMs so pacing is exercised.
+        await delay(30);
+        if (!res.destroyed) res.end(JSON.stringify({ cursor: `c${reads}`, events: [] }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    })();
+  });
+  const origin = await listen(markdoc);
+  const logs = [];
+  const start = async () => {
+    let options;
+    await startMarkdocExtension({
+      createCanvas: (canvas) => {
+        options = canvas;
+        return canvas;
+      },
+      joinSession: async () => ({ send: async () => "m", on: () => {}, log: async (message, opts) => logs.push({ message, level: opts?.level }) }),
+      environment: { MARKDOC_URL: origin, MARKDOC_TOKEN: "test-token-not-a-real-secret" },
+      pollTiming: { retryBaseMs: 50, retryMaxMs: 400, minPollMs: 100 },
+    });
+    return options;
+  };
+  const canvasOptions = await start();
+  let other;
+  try {
+    await canvasOptions.open({ instanceId: "a", input: { id: "doc-1" } });
+    await until(() => readTimes.length >= 5, 8_000);
+    const watched = readTimes.slice(1);
+    assert.ok(watched[1] - watched[0] >= 950, "the retry after a 429 waits for Retry-After, not the shorter backoff");
+    assert.ok(watched[2] - watched[1] >= 950);
+    assert.equal(logs.length, 1, "an outage is reported once, and recovery is quiet");
+    assert.equal(logs[0].level, "warning");
+    assert.match(logs[0].message, /rate limiting/);
+    assert.doesNotMatch(logs[0].message, /since=|c\d/, "no cursor in the notice");
+
+    // A second session's panel on the same document, and a reload of the first: each keeps one poll at a time,
+    // and instant empty replies stay paced.
+    other = await start();
+    await other.open({ instanceId: "b", input: { id: "doc-1" } });
+    await canvasOptions.onClose({ instanceId: "a" });
+    await canvasOptions.open({ instanceId: "a", input: { id: "doc-1" } });
+    maxInFlight = inFlight;
+    await delay(200);
+    const before = reads;
+    await delay(1_000);
+    const perSecond = reads - before;
+    assert.ok(perSecond <= 24, `two panels made ${perSecond} event reads in a second`);
+    assert.ok(maxInFlight <= 2, `at most one poll per open panel (saw ${maxInFlight})`);
+    assert.equal(logs.length, 1);
+  } finally {
+    await canvasOptions.onClose({ instanceId: "a" }).catch(() => {});
+    await other?.onClose({ instanceId: "b" }).catch(() => {});
+    await close(markdoc);
+  }
+});
