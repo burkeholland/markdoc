@@ -661,6 +661,22 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
     // A request and an unmentioned follow-up on one page: the request joins the thread before the reply is checked.
     queuedEvents.push(
       reply("thread-fresh", "and keep it short", "2026-08-28T00:00:16.000Z", { joined: false }),
+      // Addressed to another agent: neither it nor the follow-up in its thread belongs to this chat.
+      {
+        type: "request.created",
+        documentId: "doc-1",
+        documentTitle: "Launch plan",
+        requestId: "req-other",
+        threadId: "thread-other",
+        by: "Burke",
+        mode: "comment",
+        instruction: "not for you",
+        quote: null,
+        agent: "burke/Other-agent",
+        actor: { id: "user-1", name: "Burke", kind: "user" },
+        at: "2026-08-28T00:00:15.000Z",
+      },
+      reply("thread-other", "thanks, other agent", "2026-08-28T00:00:16.500Z", { joined: false }),
       {
         type: "request.created",
         documentId: "doc-1",
@@ -671,6 +687,7 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
         mode: "comment",
         instruction: "summarize this",
         quote: null,
+        agent: "burke/Copilot-app",
         actor: { id: "user-1", name: "Burke", kind: "user" },
         at: "2026-08-28T00:00:15.000Z",
       },

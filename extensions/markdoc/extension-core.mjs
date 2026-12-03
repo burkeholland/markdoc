@@ -203,6 +203,11 @@ function pushable(event, entry, { deferJoin = false } = {}) {
     return eventTargetsAgent(event, entry);
   }
   if (event.type === "comment.added") return eventTargetsAgent(event, entry);
+  // A request addressed to another agent (`login/slug`) is theirs; unaddressed requests stay open to any agent.
+  if (event.type === "request.created" && event.agent) {
+    const [login, ...rest] = String(event.agent).replace(/^@/, "").split("/");
+    return login.toLowerCase() === entry.userLogin.toLowerCase() && agentMentionSlug(rest.join("/")).toLowerCase() === entry.agentSlug.toLowerCase();
+  }
   // A reply in a thread this agent joined continues that conversation without a fresh @mention. A reply that names
   // an agent is left to the `mention` event, so it is never pushed twice.
   if (event.type === "comment.replied") {

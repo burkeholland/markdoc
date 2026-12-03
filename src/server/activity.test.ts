@@ -311,6 +311,36 @@ describe("activity feed", () => {
     doc.destroy();
   });
 
+  it("records from the full reply body whether a collaborative reply @mentions an agent", async () => {
+    const docId = await newDoc(ownerId);
+    const doc = new Y.Doc();
+    hydrateDoc(doc, null, "Hello brave world.", "Feed");
+    const stop = watchDocumentActivity(doc, docId);
+    const model = new CommentsModel(doc, doc.getText(TEXT_KEY));
+    const aliceUser = makeCollabUser(alice.id, "Alice", null, "alice");
+    const threadId = model.add({ from: 6, to: 11, body: "Could this be clearer?", author: aliceUser });
+    const origin = { source: "connection", connection: { context: { userId: alice.id, docId, role: "editor", name: "Alice", login: "alice", avatar: null } } };
+    let plain = "";
+    let late = "";
+    doc.transact(() => {
+      plain = model.reply(threadId, "Just a note.", aliceUser)!;
+    }, origin);
+    doc.transact(() => {
+      late = model.reply(threadId, `${"Some long context. ".repeat(10)}@alice/Copilot can you take this?`, aliceUser)!;
+    }, origin);
+    await sleep(150);
+    await stop();
+
+    const { items } = await listActivity(docId, { limit: 100 });
+    const reply = (id: string) => items.find((item) => item.action === "comment.reply" && item.detail.replyId === id)!;
+    expect(reply(plain).detail.namesAgent).toBeUndefined();
+    expect(String(reply(late).detail.quote)).not.toContain("@alice/Copilot");
+    expect(reply(late).detail.namesAgent).toBe(true);
+
+    model.destroy();
+    doc.destroy();
+  });
+
   it("records a reply suggestion decision once with the exact reply target", async () => {
     const docId = await newDoc(ownerId);
     const doc = new Y.Doc();
