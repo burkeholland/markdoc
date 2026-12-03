@@ -65,6 +65,7 @@ test("the loopback canvas signs in through Markdoc, spends a token handoff, and 
     await consent.goto(authorizeUrls[0]);
     await expect(consent.getByTestId("connect-copilot-card")).toBeVisible();
     await expect(consent.getByLabel(/Edit/)).toBeChecked();
+    await expect(consent.getByTestId("connect-copilot-allow")).toBeEnabled();
     await consent.screenshot({ path: test.info().outputPath("connect-copilot-consent.png") });
     await consent.getByTestId("connect-copilot-allow").click();
     await expect(consent.getByRole("heading", { name: "Markdoc is connected" })).toBeVisible();
