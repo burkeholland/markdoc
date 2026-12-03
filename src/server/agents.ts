@@ -6,6 +6,7 @@ import { agentMentionLogin, agentMentionSlug } from "@/editor/collab/mentions";
 import type { Actor } from "@/server/http";
 import { META_KEY } from "@/server/collab/hocuspocus";
 import { agentCursorFromRaw, listAgentPresence, touchAgentPresence } from "@/server/agent-presence";
+import { isCanvasAgentName } from "@/server/copilot-connect";
 
 /**
  * Identity used for comments and suggestions created through the API.
@@ -87,6 +88,8 @@ export async function listMentionableAgents(docId: string, now = new Date()): Pr
     // actorId is `agent:<userId>:<tokenName>`; the token name may itself contain colons.
     const m = /^agent:([^:]+):(.+)$/.exec(row.actorId ?? "");
     if (!m || out.has(row.actorId!)) continue;
+    // The Copilot app canvas agent answers only while a canvas has it on the document (#2650).
+    if (isCanvasAgentName(m[2] || row.actorName || "")) continue;
     userIds.add(m[1]);
     recent.push({ id: row.actorId!, userId: m[1], name: m[2] || row.actorName });
   }

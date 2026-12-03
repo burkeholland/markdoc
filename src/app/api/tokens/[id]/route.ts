@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { handler, json, readJson, requireUser, HttpError } from "@/server/http";
-import { AgentMentionConflictError, revokeApiToken, serializeApiTokenMetadata, updateApiToken } from "@/server/tokens";
+import { AgentMentionConflictError, CanvasAgentRenameError, revokeApiToken, serializeApiTokenMetadata, updateApiToken } from "@/server/tokens";
 import { noStore } from "../no-store";
 
 type Params = { params: Promise<{ id: string }> };
@@ -33,6 +33,7 @@ export const PATCH = noStore(handler(async (req: Request, { params }: Params) =>
     token = await updateApiToken(user.id, id, body);
   } catch (error) {
     if (error instanceof AgentMentionConflictError) throw new HttpError(409, `${error.message}; choose a distinct token name`);
+    if (error instanceof CanvasAgentRenameError) throw new HttpError(409, error.message);
     throw error;
   }
   if (!token) throw new HttpError(404, "Token not found");

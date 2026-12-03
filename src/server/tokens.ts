@@ -1,11 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, gte, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { customAlphabet } from "nanoid";
 import { getDb, schema, type Db, type Tx } from "@/server/db";
 import type { TokenScope } from "@/server/db/schema";
 import type { SessionUser } from "@/server/documents";
 import { agentMentionSlug } from "@/editor/collab/mentions";
 import { noteUsage } from "@/server/usage";
+import { isCanvasAgentName } from "@/server/copilot-connect";
 
 const TOKEN_PREFIX = "mdk_";
 const newId = customAlphabet("0123456789abcdefghijklmnopqrstuvwxyz", 12);
@@ -86,6 +87,13 @@ export class ApiTokenExpiredError extends Error {
   constructor() {
     super("Expired tokens cannot be replaced; create a new token instead");
     this.name = "ApiTokenExpiredError";
+  }
+}
+
+export class CanvasAgentRenameError extends Error {
+  constructor() {
+    super("The Copilot app key keeps its name so the next sign-in can replace it; revoke it instead");
+    this.name = "CanvasAgentRenameError";
   }
 }
 
@@ -213,6 +221,13 @@ export async function updateApiToken(userId: string, tokenId: string, updates: U
   try {
     return await db.transaction(async (tx) => {
       await releaseExpiredMentionSlugs(tx, userId);
+      // A sign-in finds the earlier canvas keys by name to revoke them, so they keep it (#2650).
+      const [current] = await tx
+        .select({ name: schema.apiTokens.name })
+        .from(schema.apiTokens)
+        .where(and(eq(schema.apiTokens.id, tokenId), eq(schema.apiTokens.userId, userId), isNull(schema.apiTokens.revokedAt)))
+        .for("update");
+      if (current && isCanvasAgentName(current.name) && current.name !== name) throw new CanvasAgentRenameError();
       const [row] = await tx
         .update(schema.apiTokens)
         .set({
@@ -281,6 +296,64 @@ export async function replaceApiToken(userId: string, tokenId: string): Promise<
 }
 
 export type McpActivity = "list" | "call";
+
+/**
+ * Issue the Copilot app canvas key (#2650). The person has one canvas agent, so every earlier key whose name passes
+ * `isCanvasAgent` is revoked in the same transaction and the new key takes over the agent's name and mention handle.
+ * Its "others may ask" switch carries over from the newest earlier key. A canvas still holding a revoked key shows
+ * sign-in again.
+ */
+export async function issueCanvasAgentToken(
+  userId: string,
+  name: string,
+  isCanvasAgent: (name: string) => boolean,
+  options: { scope: TokenScope; expiresInDays: number },
+): Promise<CreatedToken> {
+  const db = await getDb();
+  const { token, ...credential } = generateToken();
+  let revokedIds: string[] = [];
+  let created: CreatedToken;
+  try {
+    created = await db.transaction(async (tx) => {
+      await releaseExpiredMentionSlugs(tx, userId);
+      const live = await tx
+        .select({ id: schema.apiTokens.id, name: schema.apiTokens.name, collaboratorsMayAsk: schema.apiTokens.collaboratorsMayAsk, createdAt: schema.apiTokens.createdAt })
+        .from(schema.apiTokens)
+        .where(and(eq(schema.apiTokens.userId, userId), isNull(schema.apiTokens.revokedAt)))
+        .orderBy(desc(schema.apiTokens.createdAt));
+      const earlierIds = live.filter((row) => isCanvasAgent(row.name)).map((row) => row.id);
+      // The conditional write locks the old rows and returns their latest settings after competing writes.
+      const earlier = earlierIds.length === 0 ? [] : (await tx
+        .update(schema.apiTokens)
+        .set({ revokedAt: new Date(), mentionSlug: null })
+        .where(and(eq(schema.apiTokens.userId, userId), inArray(schema.apiTokens.id, earlierIds), isNull(schema.apiTokens.revokedAt)))
+        .returning())
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      revokedIds = earlier.map((row) => row.id);
+      const [row] = await tx
+        .insert(schema.apiTokens)
+        .values({
+          ...credential,
+          userId,
+          name,
+          mentionSlug: agentMentionSlug(name).toLowerCase(),
+          scope: options.scope,
+          // Keep the owner's switch from the key that already held this agent's name.
+          collaboratorsMayAsk: (earlier.find((row) => row.name === name) ?? earlier[0])?.collaboratorsMayAsk ?? false,
+          expiresAt: new Date(Date.now() + options.expiresInDays * 86_400_000),
+        })
+        .returning();
+      return { ...createdTokenMetadata(row), token };
+    });
+  } catch (error) {
+    rethrowTokenWriteError(error);
+  }
+  if (revokedIds.length > 0) {
+    const { disconnectCollabToken } = await import("@/server/collab/authorization");
+    for (const id of revokedIds) disconnectCollabToken(id);
+  }
+  return created;
+}
 
 /**
  * Record that an MCP client used this token: `list` for `tools/list` (the client is connected and
@@ -393,4 +466,14 @@ export async function isAgentMentionUnique(userId: string, tokenId: string | nul
     .where(and(eq(schema.apiTokens.userId, userId), isNull(schema.apiTokens.revokedAt)));
   const slug = agentMentionSlug(name).toLowerCase();
   return !rows.some((row) => row.id !== tokenId && (!row.expiresAt || row.expiresAt.getTime() >= Date.now()) && agentMentionSlug(row.name).toLowerCase() === slug);
+}
+
+/** Whether a token is still unrevoked and unexpired; a long poll that authenticated before waiting rechecks this. */
+export async function isApiTokenLive(tokenId: string): Promise<boolean> {
+  const db = await getDb();
+  const [row] = await db
+    .select({ expiresAt: schema.apiTokens.expiresAt })
+    .from(schema.apiTokens)
+    .where(and(eq(schema.apiTokens.id, tokenId), isNull(schema.apiTokens.revokedAt)));
+  return !!row && (!row.expiresAt || row.expiresAt.getTime() >= Date.now());
 }

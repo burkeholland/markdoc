@@ -11,7 +11,8 @@ vi.mock("@/auth", () => ({ auth: async () => authSession }));
 vi.mock("next/headers", () => ({ headers: async () => requestHeaders }));
 
 const { getDb, schema } = await import("@/server/db");
-const { createApiToken, resolveApiToken } = await import("@/server/tokens");
+const { CanvasAgentRenameError, createApiToken, listApiTokens, resolveApiToken, setCollaboratorsMayAsk, updateApiToken } = await import("@/server/tokens");
+const { eq } = await import("drizzle-orm");
 const { apiLimiter } = await import("@/server/rate-limit");
 const { pkceChallenge, resetConnectCodes } = await import("@/server/copilot-connect");
 const { POST: AUTHORIZE } = await import("./authorize/route");
@@ -118,7 +119,44 @@ describe("Copilot app sign-in", () => {
     const second = await exchange(await codeFor());
     expect(second.status).toBe(201);
     const secondBody = (await second.json()) as { name: string; scope: string };
-    expect(secondBody.name).toBe("Copilot app 2");
+    expect(secondBody.name).toBe("Copilot app");
     expect(secondBody.scope).toBe("full");
+  });
+
+  it("keeps one Copilot app agent: a new sign-in takes over its name and revokes the earlier keys", async () => {
+    const first = (await (await exchange(await codeFor())).json()) as { token: string };
+    const firstActor = await resolveApiToken(first.token, { recordUse: false });
+    await setCollaboratorsMayAsk(user.id, firstActor!.tokenId!, true);
+    const older = await createApiToken(user.id, "Copilot app 4");
+    const unrelated = await createApiToken(user.id, "Copilot CLI");
+
+    const response = await exchange(await codeFor());
+    expect(response.status).toBe(201);
+    const body = (await response.json()) as { token: string; name: string };
+    expect(body.name).toBe("Copilot app");
+    expect(await resolveApiToken(body.token, { recordUse: false })).not.toBeNull();
+    expect(await resolveApiToken(first.token, { recordUse: false })).toBeNull();
+    expect(await resolveApiToken(older.token, { recordUse: false })).toBeNull();
+    expect(await resolveApiToken(unrelated.token, { recordUse: false })).not.toBeNull();
+
+    const live = await listApiTokens(user.id);
+    expect(live.filter((t) => t.name.startsWith("Copilot app")).map((t) => [t.name, t.collaboratorsMayAsk])).toEqual([["Copilot app", true]]);
+
+    // The canvas key keeps its name, so the next sign-in can find and replace it.
+    const current = live.find((t) => t.name === "Copilot app")!;
+    await expect(updateApiToken(user.id, current.id, { name: "Work canvas" })).rejects.toBeInstanceOf(CanvasAgentRenameError);
+  });
+
+  it("refuses with 409, and revokes nothing, when another key holds the copilot-app @-mention", async () => {
+    const before = (await (await exchange(await codeFor())).json()) as { token: string };
+    const lookalike = await createApiToken(user.id, "Copilot-app").catch(() => null);
+    expect(lookalike).toBeNull();
+    const db = await getDb();
+    await db.update(schema.apiTokens).set({ name: "Copilot-app" }).where(eq(schema.apiTokens.name, "Copilot app"));
+
+    const response = await exchange(await codeFor());
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as { error: string }).error).toMatch(/rename it/);
+    expect(await resolveApiToken(before.token, { recordUse: false })).not.toBeNull();
   });
 });

@@ -18,7 +18,7 @@ vi.mock("next/headers", () => ({ headers: async () => requestHeaders }));
 
 const { getDb, schema } = await import("@/server/db");
 const { createDocument, upsertCollaborator } = await import("@/server/documents");
-const { createApiToken, setCollaboratorsMayAsk } = await import("@/server/tokens");
+const { createApiToken, revokeApiToken, setCollaboratorsMayAsk } = await import("@/server/tokens");
 const { createCollabServer, shutdownCollab } = await import("@/server/collab/hocuspocus");
 const { attachCollab } = await import("@/server/collab/ws");
 const { registerCollab } = await import("@/server/collab/registry");
@@ -292,6 +292,34 @@ describe("agents in the @-mention picker", () => {
     const later = (await (await asHuman(() => GET_COLLABORATORS(req(`/api/documents/${docId}/collaborators`), params(docId)))).json()) as { agents: { name: string }[] };
     expect(later.agents.map((a) => a.name)).not.toContain("Copilot CLI");
     expect(later.agents.map((a) => a.name)).toContain("Scribe");
+  });
+
+  it("offers the Copilot app canvas agent only while a canvas has it present, even after it acted here (#2650)", async () => {
+    presence.resetAgentPresence();
+    const t0 = Date.now();
+    await recordActivity(docId, activityActor(agentActor("Copilot app")), "comment.add", {});
+    await recordActivity(docId, activityActor(agentActor("Copilot app 4")), "comment.add", {});
+    const names = async () => ((await (await asHuman(() => GET_COLLABORATORS(req(`/api/documents/${docId}/collaborators`), params(docId)))).json()) as { agents: { name: string }[] }).agents.map((a) => a.name);
+    expect(await names()).not.toContain("Copilot app");
+    expect(await names()).not.toContain("Copilot app 4");
+
+    presence.setAgentPresence(docId, agentActor("Copilot app"), { state: "active" }, t0);
+    expect(await names()).toContain("Copilot app");
+    expect(await names()).not.toContain("Copilot app 4");
+
+    presence.setAgentPresence(docId, agentActor("Copilot app"), { state: "left" }, t0 + 1);
+    expect(await names()).not.toContain("Copilot app");
+  });
+
+  it("a poll already waiting when its key is revoked returns 401, not the new events (#2650)", async () => {
+    const old = await createApiToken(owner.id, "Copilot app 7");
+    const { cursor } = (await (await asAgent(() => GET_EVENTS(req(`/api/agent/documents/${docId}/events`), params(docId)), old.token)).json()) as { cursor: string };
+    const waiting = asAgent(() => GET_EVENTS(req(`/api/agent/documents/${docId}/events?since=${cursor}&wait=20`), params(docId)), old.token);
+    await sleep(100);
+    expect(await revokeApiToken(owner.id, old.id)).toBe(true);
+    const add = await asHuman(() => POST_COMMENTS(req(`/api/documents/${docId}/comments`, { action: "add", quote: "Second paragraph", body: "@olive/Copilot-app-7 after revoke" }), params(docId)));
+    expect(add.status).toBe(200);
+    expect((await waiting).status).toBe(401);
   });
 
   it("@owner/Agent by the owner returns every named agent target without badging the owner", async () => {

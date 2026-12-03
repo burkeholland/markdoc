@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { handler, json, readJson, HttpError } from "@/server/http";
-import { AgentMentionConflictError, createApiToken, isAgentMentionUnique } from "@/server/tokens";
-import { CONNECT_TOKEN_DAYS, CONNECT_TOKEN_NAME, redeemConnectCode } from "@/server/copilot-connect";
+import { AgentMentionConflictError, issueCanvasAgentToken } from "@/server/tokens";
+import { CONNECT_TOKEN_DAYS, CONNECT_TOKEN_NAME, isCanvasAgentName, redeemConnectCode } from "@/server/copilot-connect";
 import { noStore } from "@/app/api/tokens/no-store";
 
 const schema = z.object({
@@ -10,28 +10,28 @@ const schema = z.object({
   redirect_uri: z.string().max(512),
 });
 
-const MAX_NAME_ATTEMPTS = 20;
+/** Two sign-ins finishing at the same moment both try to take the name; the loser retries once. */
+const MAX_ATTEMPTS = 2;
 
 /**
  * Trade a one-time code from the consent page, plus the PKCE verifier only the extension knows, for a one-day API
- * token. The token is listed in Settings, where the person can revoke it. Each sign-in gets its own token, so
- * several Copilot sessions can stay connected; a name already in use gets a number ("Copilot app 2").
+ * token. The person has one Copilot app agent (#2650): this sign-in takes over its name and @-mention, and the
+ * previous key is revoked, so the canvas that held it asks to sign in again. Settings lists the key for revoking.
  */
 export const POST = noStore(handler(async (req: Request) => {
   const body = await readJson(req, (d) => schema.parse(d));
   const redeemed = redeemConnectCode(body.code, body.redirect_uri, body.code_verifier);
   if (!redeemed.ok) throw new HttpError(400, "invalid_grant", { reason: redeemed.reason });
-  for (let attempt = 1; attempt <= MAX_NAME_ATTEMPTS; attempt++) {
-    const name = attempt === 1 ? CONNECT_TOKEN_NAME : `${CONNECT_TOKEN_NAME} ${attempt}`;
-    if (!(await isAgentMentionUnique(redeemed.userId, null, name))) continue;
+  for (let attempt = 1; ; attempt++) {
     try {
-      const created = await createApiToken(redeemed.userId, name, { expiresInDays: CONNECT_TOKEN_DAYS, scope: redeemed.scope });
+      const created = await issueCanvasAgentToken(redeemed.userId, CONNECT_TOKEN_NAME, isCanvasAgentName, { scope: redeemed.scope, expiresInDays: CONNECT_TOKEN_DAYS });
       return json({ token: created.token, name: created.name, scope: created.scope, expiresAt: created.expiresAt?.toISOString() ?? null }, { status: 201 });
     } catch (error) {
       if (!(error instanceof AgentMentionConflictError)) throw error;
+      // A key with a look-alike name (say "Copilot-app") holds the @-mention; leave it alone and say what to rename.
+      if (attempt >= MAX_ATTEMPTS) throw new HttpError(409, "Another key uses the @-mention copilot-app; rename it under Settings -> Agents & API access and sign in again");
     }
   }
-  throw new HttpError(409, "Too many Copilot app connections are active; revoke some in Settings and sign in again");
 }));
 
 export const dynamic = "force-dynamic";

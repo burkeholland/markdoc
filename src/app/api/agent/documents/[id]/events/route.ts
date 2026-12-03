@@ -1,6 +1,6 @@
 import { handler, json, requireAccess, HttpError } from "@/server/http";
 import { clampWait, pollEvents, parseIncludeSelf, InvalidCursorError, WAIT_MAX_S } from "@/server/agent-events";
-import { isAgentMentionUnique } from "@/server/tokens";
+import { isAgentMentionUnique, isApiTokenLive } from "@/server/tokens";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -24,6 +24,8 @@ export const GET = handler(async (req: Request, { params }: Params) => {
     if (err instanceof InvalidCursorError) throw new HttpError(400, err.message);
     throw err;
   });
+  // A sign-in elsewhere can revoke this key while the poll waits; don't hand its events to the old session (#2650).
+  if (user.tokenId && !(await isApiTokenLive(user.tokenId))) throw new HttpError(401, "This API token was revoked or expired");
   return json({ ...page, documentId: id, waitMax: WAIT_MAX_S });
 });
 

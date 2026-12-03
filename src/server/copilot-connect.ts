@@ -13,6 +13,13 @@ export const CONNECT_CODE_TTL_MS = 60_000;
 /** The token lasts one day; signing in again issues a fresh one. */
 export const CONNECT_TOKEN_DAYS = 1;
 export const CONNECT_TOKEN_NAME = "Copilot app";
+/** The canvas agent's name, plus the numbered names earlier sign-ins used ("Copilot app 4") before #2650. */
+const CANVAS_AGENT_NAME_RE = /^Copilot app(?: \d+)?$/i;
+
+/** True for the Copilot app canvas agent, which people can mention only while a canvas has it present. */
+export function isCanvasAgentName(name: string): boolean {
+  return CANVAS_AGENT_NAME_RE.test(name.trim());
+}
 export const CONNECT_SCOPES: readonly TokenScope[] = ["full", "comment", "read"];
 const CODE_RE = /^[A-Za-z0-9_-]{43}$/;
 /** RFC 7636: 43–128 unreserved characters for the verifier; an S256 challenge is 43 base64url characters. */
