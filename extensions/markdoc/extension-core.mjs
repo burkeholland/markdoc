@@ -1081,6 +1081,15 @@ export async function startMarkdocExtension({
 
   // `requestFetch` bounds the opening requests (the setup form passes one with a timeout); the shell and polling keep
   // the long-lived fetch.
+  const keyExcludesDocument = async (config, documentId) => {
+    try {
+      const { documentIds } = await markdocJson(fetchImpl, config, "/api/me");
+      return Array.isArray(documentIds) && documentIds.length > 0 && !documentIds.includes(documentId);
+    } catch {
+      return false;
+    }
+  };
+
   const openDocument = async (instanceId, documentId, config, requestFetch = fetchImpl) => {
     const [details, agent] = await Promise.all([documentDetails(requestFetch, config, documentId), agentDetails(requestFetch, config)]);
     const entry = {
@@ -1300,7 +1309,11 @@ export async function startMarkdocExtension({
         return await openDocument(ctx.instanceId, documentId, config);
       } catch (error) {
         // A key entered in the form may be expired, revoked, or limited to another document; ask for a new one.
-        if (config !== connectedConfig || !/^Markdoc \w+ \S+ failed \((401|403|404)\)/.test(error instanceof Error ? error.message : "")) throw error;
+        // Markdoc answers 404 both for a missing document and for one outside a scoped key, so keep the key on a 404
+        // unless /api/me shows it is limited to other documents.
+        const status = /^Markdoc \w+ \S+ failed \((\d{3})\)/.exec(error instanceof Error ? error.message : "")?.[1];
+        const keyCannotOpen = status === "401" || status === "403" || (status === "404" && await keyExcludesDocument(config, documentId));
+        if (config !== connectedConfig || !keyCannotOpen) throw error;
         connectedConfig = null;
         return openSetup(ctx.instanceId, documentId, {
           prefill: config.origin,

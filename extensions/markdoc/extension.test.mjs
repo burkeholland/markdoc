@@ -632,6 +632,7 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
 
 test("asks for the address and key in the canvas when they are not set, and keeps the key out of URLs, pages, and logs", { timeout: 60_000 }, async () => {
   const key = "mdk_setup-key-not-a-real-secret";
+  let keyDocumentIds = null;
   const markdoc = createServer((req, res) => {
     void (async () => {
       const url = new URL(req.url, "http://127.0.0.1");
@@ -643,8 +644,8 @@ test("asks for the address and key in the canvas when they are not set, and keep
       if (req.headers.authorization === "Bearer mdk_echo-secret") return json({ error: "Bad token mdk_echo-secret" }, 500);
       if (req.headers.authorization === "Bearer mdk_hang") return;
       if (req.headers.authorization !== `Bearer ${key}`) return json({ error: "Invalid token" }, 401);
-      if (url.pathname === "/api/documents/doc-2") return json({ error: "Document not found" }, 404);
-      if (url.pathname === "/api/me") return json({ user: { login: "burke" }, agent: "Copilot app", agentMention: { slug: "Copilot-app", unique: true } });
+      if (url.pathname === "/api/documents/doc-2" || url.pathname === "/api/documents/doc-missing") return json({ error: "Document not found" }, 404);
+      if (url.pathname === "/api/me") return json({ user: { login: "burke" }, agent: "Copilot app", agentMention: { slug: "Copilot-app", unique: true }, documentIds: keyDocumentIds });
       if (url.pathname === "/api/documents/doc-1") return json({ document: { id: "doc-1", title: "Launch plan" } });
       if (url.pathname === "/api/agent/documents/doc-1/presence") return json({ ok: true });
       if (url.pathname === "/api/agent/documents/doc-1/events") {
@@ -727,6 +728,12 @@ test("asks for the address and key in the canvas when they are not set, and keep
     assert.equal(reopened.title, "Launch plan", "the entered settings last for the rest of the session");
     await canvasOptions.onClose({ instanceId: "instance-3" });
 
+    await assert.rejects(canvasOptions.open({ instanceId: "instance-7", input: { id: "doc-missing" } }), /failed \(404\)/, "a wrong id is an error, not a bad key");
+    const keptKey = await canvasOptions.open({ instanceId: "instance-8", input: { id: "doc-1" } });
+    assert.equal(keptKey.title, "Launch plan", "an unrestricted key survives a missing document");
+    await canvasOptions.onClose({ instanceId: "instance-8" });
+
+    keyDocumentIds = ["doc-1"];
     const otherDocument = await canvasOptions.open({ instanceId: "instance-4", input: { id: "doc-2" } });
     assert.equal(otherDocument.title, "Connect Markdoc", "a saved key that cannot open a document brings the form back");
     const otherPage = await (await fetch(otherDocument.url)).text();
