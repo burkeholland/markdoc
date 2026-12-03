@@ -791,36 +791,49 @@ test("signs in through the browser when no key is set, and keeps the key out of 
     await assert.rejects(fetch(setup.url), "closing the canvas stops the sign-in address too");
     const reopened = await canvasOptions.open({ instanceId: "instance-3", input: { id: "doc-1" } });
     assert.equal(reopened.title, "Launch plan", "the sign-in lasts for the rest of the session");
-
-    // The key expires while the canvas is open: the same panel goes back to sign-in instead of getting stuck.
-    revoked = true;
-    let lost;
-    for (let i = 0; i < 100 && !lost; i += 1) {
-      lost = (await (await fetch(`${reopened.url}/state`)).json()).signIn;
-      if (!lost) await delay(50);
-    }
-    assert.match(lost ?? "", /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]{32}$/, "the open shell points at a new sign-in page");
-    assert.equal(runtime.instances.size, 0, "the old connection stops");
-    assert.match(await (await fetch(lost)).text(), /expired or was revoked/);
-    assert.equal((await canvasOptions.open({ instanceId: "instance-3", input: { id: "doc-1" } })).url, lost);
-    const loggedBefore = logs.length;
-    await delay(300);
-    assert.equal(logs.length, loggedBefore, "the event watch stops retrying a rejected key");
-    revoked = false;
-    await fetch(`${lost}/signin`, { method: "POST", headers: { Origin: new URL(lost).origin, "Content-Type": "application/json" }, body: "{}" });
-    assert.equal((await fetch(approve(opened.at(-1)))).status, 200);
-    const renewed = (await (await fetch(`${lost}/status`)).json()).url;
-    assert.notEqual(renewed, reopened.url);
-    assert.equal(runtime.instances.get("instance-3").documentId, "doc-1");
-    await assert.rejects(fetch(reopened.url), "the expired shell's server is closed after signing in again");
     await canvasOptions.onClose({ instanceId: "instance-3" });
 
     revoked = true;
     const expired = await canvasOptions.open({ instanceId: "instance-4", input: { id: "doc-1" } });
     assert.equal(expired.title, "Sign in to Markdoc", "a revoked or expired key brings sign-in back");
     assert.match(await (await fetch(expired.url)).text(), /expired or was revoked/);
-    await canvasOptions.onClose({ instanceId: "instance-4" });
     revoked = false;
+    const signInAgain = async (url) => {
+      await fetch(`${url}/signin`, { method: "POST", headers: { Origin: new URL(url).origin, "Content-Type": "application/json" }, body: "{}" });
+      assert.equal((await fetch(approve(opened.at(-1)))).status, 200);
+      return (await (await fetch(`${url}/status`)).json()).url;
+    };
+    const waitForSignIn = async (shell) => {
+      for (let i = 0; i < 100; i += 1) {
+        const next = (await (await fetch(`${shell}/state`)).json()).signIn;
+        if (next) return next;
+        await delay(50);
+      }
+      return "";
+    };
+    const signedInShell = await signInAgain(expired.url);
+
+    // The key expires while a canvas opened by signing in is open: the same panel goes back to sign-in.
+    revoked = true;
+    const lost = await waitForSignIn(signedInShell);
+    assert.match(lost, /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]{32}$/, "the open shell points at a new sign-in page");
+    assert.equal(runtime.instances.size, 0, "the old connection stops");
+    assert.match(await (await fetch(lost)).text(), /expired or was revoked/);
+    assert.equal((await canvasOptions.open({ instanceId: "instance-4", input: { id: "doc-1" } })).url, lost);
+    const loggedBefore = logs.length;
+    await delay(300);
+    assert.equal(logs.length, loggedBefore, "the event watch stops retrying a rejected key");
+    revoked = false;
+    const renewed = await signInAgain(lost);
+    assert.notEqual(renewed, signedInShell);
+    assert.equal(runtime.instances.get("instance-4").documentId, "doc-1");
+    await assert.rejects(fetch(signedInShell), "the expired shell's server is closed after signing in again");
+    revoked = true;
+    const lostAgain = await waitForSignIn(renewed);
+    assert.ok(lostAgain && lostAgain !== lost, "the renewed canvas recovers from the next expiry too");
+    revoked = false;
+    await canvasOptions.onClose({ instanceId: "instance-4" });
+    await assert.rejects(fetch(renewed), "closing during sign-in also closes the expired shell");
 
     const replay = await canvasOptions.open({ instanceId: "instance-5", input: { id: "doc-1" } });
     await fetch(`${replay.url}/signin`, { method: "POST", headers: { Origin: new URL(replay.url).origin, "Content-Type": "application/json" }, body: "{}" });

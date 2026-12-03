@@ -1188,7 +1188,7 @@ export async function startMarkdocExtension({
 
   // `requestFetch` bounds the opening requests (sign-in passes one with a timeout); the shell and polling keep
   // the long-lived fetch.
-  const openDocument = async (instanceId, documentId, config, requestFetch = fetchImpl) => {
+  const openDocument = async (instanceId, documentId, config, requestFetch = fetchImpl, { signedIn = false } = {}) => {
     const markdocUrl = new URL(config.origin);
     // Refuse before the key is sent anywhere; startShell would reject this address anyway.
     if (markdocUrl.protocol === "http:" && !(await resolvesLocally(markdocUrl.hostname))) throw new Error(PLAIN_HTTP_REMOTE_ERROR);
@@ -1222,7 +1222,7 @@ export async function startMarkdocExtension({
       closed: false,
     };
     // Only a sign-in key can be renewed by signing in again; a MARKDOC_TOKEN from the environment would win anyway.
-    if (config === connectedConfig) entry.onAuthLost = () => reauthorize(entry);
+    if (signedIn) entry.onAuthLost = () => reauthorize(entry);
     try {
       await startShell(entry, fetchImpl);
       instances.set(entry.instanceId, entry);
@@ -1300,7 +1300,7 @@ export async function startMarkdocExtension({
         if (isClosed()) throw new Error("Canvas closed");
         const requestFetch = boundedFetch();
         await agentDetails(requestFetch, config);
-        const opened = await openDocument(instanceId, documentId, config, requestFetch);
+        const opened = await openDocument(instanceId, documentId, config, requestFetch, { signedIn: true });
         connectedConfig = config;
         setups.delete(instanceId);
         setup.shellUrl = opened.url;
@@ -1445,7 +1445,7 @@ export async function startMarkdocExtension({
       if (instances.size > 0 || setups.size > 0) throw new Error("Only one Markdoc canvas can be open per Copilot session; reuse or close the existing canvas");
       if (!config) return openSetup(ctx.instanceId, documentId);
       try {
-        return await openDocument(ctx.instanceId, documentId, config);
+        return await openDocument(ctx.instanceId, documentId, config, fetchImpl, { signedIn: config === connectedConfig });
       } catch (error) {
         // A sign-in key expires after a day and can be revoked in Settings; ask the person to sign in again.
         if (config !== connectedConfig || !authRejected(error)) throw error;
