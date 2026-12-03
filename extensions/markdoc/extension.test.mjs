@@ -791,6 +791,28 @@ test("signs in through the browser when no key is set, and keeps the key out of 
     await assert.rejects(fetch(setup.url), "closing the canvas stops the sign-in address too");
     const reopened = await canvasOptions.open({ instanceId: "instance-3", input: { id: "doc-1" } });
     assert.equal(reopened.title, "Launch plan", "the sign-in lasts for the rest of the session");
+
+    // The key expires while the canvas is open: the same panel goes back to sign-in instead of getting stuck.
+    revoked = true;
+    let lost;
+    for (let i = 0; i < 100 && !lost; i += 1) {
+      lost = (await (await fetch(`${reopened.url}/state`)).json()).signIn;
+      if (!lost) await delay(50);
+    }
+    assert.match(lost ?? "", /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]{32}$/, "the open shell points at a new sign-in page");
+    assert.equal(runtime.instances.size, 0, "the old connection stops");
+    assert.match(await (await fetch(lost)).text(), /expired or was revoked/);
+    assert.equal((await canvasOptions.open({ instanceId: "instance-3", input: { id: "doc-1" } })).url, lost);
+    const loggedBefore = logs.length;
+    await delay(300);
+    assert.equal(logs.length, loggedBefore, "the event watch stops retrying a rejected key");
+    revoked = false;
+    await fetch(`${lost}/signin`, { method: "POST", headers: { Origin: new URL(lost).origin, "Content-Type": "application/json" }, body: "{}" });
+    assert.equal((await fetch(approve(opened.at(-1)))).status, 200);
+    const renewed = (await (await fetch(`${lost}/status`)).json()).url;
+    assert.notEqual(renewed, reopened.url);
+    assert.equal(runtime.instances.get("instance-3").documentId, "doc-1");
+    await assert.rejects(fetch(reopened.url), "the expired shell's server is closed after signing in again");
     await canvasOptions.onClose({ instanceId: "instance-3" });
 
     revoked = true;

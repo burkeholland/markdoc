@@ -442,6 +442,10 @@ function shellHtml(entry) {
         const response = await fetch(base + "/state", { cache: "no-store" });
         if (!response.ok) return;
         const state = await response.json();
+        if (typeof state.signIn === "string" && state.signIn.startsWith("http://127.0.0.1:")) {
+          location.replace(state.signIn);
+          return;
+        }
         if (Number.isFinite(state.sessionRefreshAt)) sessionRefreshAt = Math.max(sessionRefreshAt, state.sessionRefreshAt);
         if (state.revision !== revision) {
           revision = state.revision;
@@ -862,6 +866,7 @@ async function startShell(entry, fetchImpl) {
           title: entry.title,
           revision: entry.revision,
           sessionRefreshAt: entry.sessionRefreshAt,
+          ...(entry.signIn ? { signIn: entry.signIn } : {}),
         });
         return;
       }
@@ -887,10 +892,22 @@ async function startShell(entry, fetchImpl) {
         return;
       }
       if (req.method === "GET" && requestUrl.pathname === `${entry.path}/frame`) {
-        const handoff = await postJson(fetchImpl, entry.config, "/api/embed/handoff", {
-          documentId: entry.documentId,
-          parentOrigin: new URL(entry.shellUrl).origin,
-        });
+        let handoff;
+        try {
+          handoff = await postJson(fetchImpl, entry.config, "/api/embed/handoff", {
+            documentId: entry.documentId,
+            parentOrigin: new URL(entry.shellUrl).origin,
+          });
+        } catch (error) {
+          if (!authRejected(error) || !entry.onAuthLost) throw error;
+          // The shell's state poll moves the panel to the new sign-in page.
+          void entry.onAuthLost();
+          res.statusCode = 401;
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          res.setHeader("Cache-Control", "no-store");
+          res.end(AUTH_LOST_NOTICE);
+          return;
+        }
         const sessionTtlMs = Number(handoff.sessionTtlMs);
         if (Number.isFinite(sessionTtlMs) && sessionTtlMs > 0) {
           const margin = Math.min(30_000, Math.max(1_000, Math.floor(sessionTtlMs / 4)));
@@ -961,6 +978,13 @@ async function setPresence(entry, fetchImpl, state) {
   });
 }
 
+const AUTH_LOST_NOTICE = "Your Markdoc sign-in has expired or was revoked. Sign in again to open this document.";
+
+function authRejected(error) {
+  const status = /^Markdoc \w+ \S+ failed \((\d{3})\)/.exec(error instanceof Error ? error.message : "")?.[1];
+  return status === "401" || status === "403";
+}
+
 async function stopTracking(entry) {
   entry.abort?.abort();
   entry.abort = null;
@@ -1018,6 +1042,11 @@ async function pollEvents(entry, session, fetchImpl, sessionState, revision, sig
       if (current()) entry.cursor = cursor;
     } catch (error) {
       if (signal.aborted || error?.name === "AbortError") break;
+      if (authRejected(error) && entry.onAuthLost) {
+        // Not awaited: switching to sign-in stops tracking, which waits for this loop to end.
+        void entry.onAuthLost();
+        break;
+      }
       await logFailure(session, `Markdoc event watch failed for ${entry.documentId}`, error);
       await sleep(RETRY_DELAY_MS, signal);
     }
@@ -1095,13 +1124,13 @@ export async function startMarkdocExtension({
     }
   };
 
-  const stopEntry = async (entry, { closeShell = true } = {}) => {
+  const stopEntry = async (entry, { closeShell = true, announceLeave = true } = {}) => {
     if (entry.closed) return;
     entry.closed = true;
     rejectPendingCommands(entry, "Canvas closed");
     for (const wake of [...entry.commandWaiters]) wake();
     await stopTracking(entry);
-    await setPresence(entry, fetchImpl, "left").catch((error) => logFailure(session, `Markdoc presence close failed for ${entry.documentId}`, error));
+    if (announceLeave) await setPresence(entry, fetchImpl, "left").catch((error) => logFailure(session, `Markdoc presence close failed for ${entry.documentId}`, error));
     if (closeShell && entry.server) await closeServer(entry.server);
     if (entry.setupServer) await closeServer(entry.setupServer);
     instances.delete(entry.instanceId);
@@ -1112,6 +1141,11 @@ export async function startMarkdocExtension({
     try {
       details = await documentDetails(fetchImpl, entry.config, documentId);
     } catch (error) {
+      if (authRejected(error) && entry.onAuthLost) {
+        // Not awaited: it runs after this action leaves the lifecycle queue.
+        void entry.onAuthLost();
+        throw new Error(NOT_CONNECTED);
+      }
       // Keep the working editor. Only a MARKDOC_TOKEN can be limited to some documents; sign-in keys never are.
       if (/^Markdoc \w+ \S+ failed \(404\)/.test(error instanceof Error ? error.message : "") && await keyExcludesDocument(entry.config, documentId)) {
         throw new Error("MARKDOC_TOKEN is limited to other documents. Use a key that can open this document.");
@@ -1183,8 +1217,12 @@ export async function startMarkdocExtension({
       commandWaiters: new Set(),
       pendingCommands: new Map(),
       setupServer: null,
+      signIn: "",
+      onAuthLost: null,
       closed: false,
     };
+    // Only a sign-in key can be renewed by signing in again; a MARKDOC_TOKEN from the environment would win anyway.
+    if (config === connectedConfig) entry.onAuthLost = () => reauthorize(entry);
     try {
       await startShell(entry, fetchImpl);
       instances.set(entry.instanceId, entry);
@@ -1208,7 +1246,18 @@ export async function startMarkdocExtension({
     setup.closed = true;
     setup.abort.abort();
     if (setup.server) await closeServer(setup.server);
+    if (setup.previousShell) await closeServer(setup.previousShell);
   };
+
+  // A signed-in canvas whose key expired or was revoked: stop it and show sign-in in the same panel.
+  const reauthorize = (entry) => serializeLifecycle(async () => {
+    if (entry.closed || entry.signIn || instances.get(entry.instanceId) !== entry) return;
+    if (entry.config === connectedConfig) connectedConfig = null;
+    await stopEntry(entry, { closeShell: false, announceLeave: false });
+    const setup = await openSetup(entry.instanceId, entry.documentId, { notice: AUTH_LOST_NOTICE });
+    setups.get(entry.instanceId).previousShell = entry.server;
+    entry.signIn = setup.url;
+  });
 
   const openSetup = async (instanceId, documentId, { notice = "" } = {}) => {
     const origin = markdocOrigin(environment);
@@ -1256,6 +1305,10 @@ export async function startMarkdocExtension({
         setups.delete(instanceId);
         setup.shellUrl = opened.url;
         instances.get(instanceId).setupServer = setup.server;
+        if (setup.previousShell) {
+          await closeServer(setup.previousShell);
+          setup.previousShell = null;
+        }
         return opened;
       } catch (error) {
         throw publicError(error);
@@ -1395,12 +1448,9 @@ export async function startMarkdocExtension({
         return await openDocument(ctx.instanceId, documentId, config);
       } catch (error) {
         // A sign-in key expires after a day and can be revoked in Settings; ask the person to sign in again.
-        const status = /^Markdoc \w+ \S+ failed \((\d{3})\)/.exec(error instanceof Error ? error.message : "")?.[1];
-        if (config !== connectedConfig || (status !== "401" && status !== "403")) throw error;
+        if (config !== connectedConfig || !authRejected(error)) throw error;
         connectedConfig = null;
-        return openSetup(ctx.instanceId, documentId, {
-          notice: "Your Markdoc sign-in has expired or was revoked. Sign in again to open this document.",
-        });
+        return openSetup(ctx.instanceId, documentId, { notice: AUTH_LOST_NOTICE });
       }
     }),
     onClose: (ctx) => {
