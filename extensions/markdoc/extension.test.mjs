@@ -640,6 +640,8 @@ test("asks for the address and key in the canvas when they are not set, and keep
         res.setHeader("Content-Type", "application/json");
         res.end(JSON.stringify(value));
       };
+      if (req.headers.authorization === "Bearer mdk_echo-secret") return json({ error: "Bad token mdk_echo-secret" }, 500);
+      if (req.headers.authorization === "Bearer mdk_hang") return;
       if (req.headers.authorization !== `Bearer ${key}`) return json({ error: "Invalid token" }, 401);
       if (url.pathname === "/api/documents/doc-2") return json({ error: "Forbidden" }, 403);
       if (url.pathname === "/api/me") return json({ user: { login: "burke" }, agent: "Copilot app", agentMention: { slug: "Copilot-app", unique: true } });
@@ -735,6 +737,26 @@ test("asks for the address and key in the canvas when they are not set, and keep
     const afterReset = await canvasOptions.open({ instanceId: "instance-5", input: { id: "doc-1" } });
     assert.equal(afterReset.title, "Connect Markdoc", "the rejected key is forgotten");
     await canvasOptions.onClose({ instanceId: "instance-5" });
+
+    const guarded = await canvasOptions.open({ instanceId: "instance-6", input: { id: "doc-1" } });
+    const connectGuarded = (token) => fetch(`${guarded.url}/connect`, {
+      method: "POST",
+      headers: { Origin: new URL(guarded.url).origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ url: origin, token }),
+    });
+    const echoed = await connectGuarded("mdk_echo-secret");
+    assert.equal(echoed.status, 400);
+    const echoedText = await echoed.text();
+    assert.doesNotMatch(echoedText, /mdk_echo-secret/, "upstream error bodies never reach the form");
+    assert.match(echoedText, /check the address and try again/);
+    const hanging = connectGuarded("mdk_hang").then((response) => response.json(), () => null);
+    await delay(100);
+    const closingAt = Date.now();
+    await canvasOptions.onClose({ instanceId: "instance-6" });
+    assert.ok(Date.now() - closingAt < 2_000, "closing the canvas does not wait for a stuck Connect");
+    const hangResult = await hanging;
+    if (hangResult) assert.match(hangResult.error, /canvas was closed/);
+    assert.equal(runtime.instances.size, 0);
     assert.equal(logs.some((message) => String(message).includes(key)), false);
   } finally {
     for (const instanceId of [...runtime.instances.keys()]) await canvasOptions.onClose({ instanceId });

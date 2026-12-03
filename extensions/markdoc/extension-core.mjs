@@ -572,8 +572,27 @@ function settleCanvasCommand(entry, result) {
 
 const SETUP_MAX_BODY = 8_192;
 const SETUP_MAX_ATTEMPTS = 20;
+const SETUP_CONNECT_TIMEOUT_MS = 15_000;
 const SETUP_STATUS = "Waiting for the Markdoc address and access key";
 const NOT_CONNECTED = "Markdoc is not connected yet; finish the Connect Markdoc form in the canvas panel";
+const SETUP_FALLBACK_ERROR = "Could not connect to Markdoc; check the address and try again";
+
+/**
+ * Maps a connection failure to a fixed message for the setup form. Raw messages can carry upstream response bodies,
+ * which might echo the key, so only these strings ever reach the page.
+ */
+function setupErrorMessage(error, { closed }) {
+  if (closed) return "The canvas was closed; open it again";
+  if (error?.name === "TimeoutError") return "Markdoc did not answer in time; check the address and try again";
+  const message = error instanceof Error ? error.message : "";
+  if (/^Markdoc \w+ \S+ failed \((401|403)\)/.test(message)) {
+    return "Markdoc did not accept that access key for this document; check that you copied all of it and that it has not expired or been revoked";
+  }
+  if (/^Markdoc \w+ \S+ failed \(404\)/.test(message)) return "Markdoc could not find this document at that address";
+  if (/^MARKDOC_TOKEN (must be an API token|needs a unique @mention name)/.test(message)) return message;
+  if (error?.name === "TypeError") return "Could not reach Markdoc at that address";
+  return SETUP_FALLBACK_ERROR;
+}
 
 function htmlText(value) {
   return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -588,8 +607,8 @@ function setupHtml(setup) {
   <meta name="referrer" content="no-referrer">
   <title>Connect Markdoc</title>
   <style>
-    :root{color-scheme:light dark;--ink:#1f2328;--ink2:#59636e;--line:#d1d9e0;--bg:#fff;--accent:#0f766e;--bad:#b42318}
-    @media (prefers-color-scheme:dark){:root{--ink:#f0f6fc;--ink2:#9198a1;--line:#3d444d;--bg:#0d1117;--accent:#2dd4bf;--bad:#ff7b72}}
+    :root{color-scheme:light dark;--ink:#1f2328;--ink2:#59636e;--line:#d1d9e0;--bg:#fff;--accent:#0f766e;--on-accent:#fff;--bad:#b42318}
+    @media (prefers-color-scheme:dark){:root{--ink:#f0f6fc;--ink2:#9198a1;--line:#3d444d;--bg:#0d1117;--accent:#2dd4bf;--on-accent:#04201d;--bad:#ff7b72}}
     *{box-sizing:border-box}
     body{margin:0;padding:24px 20px;font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg)}
     main{max-width:440px;margin:0 auto}
@@ -599,7 +618,7 @@ function setupHtml(setup) {
     label{display:block;font-weight:600;margin:0 0 4px}
     input{width:100%;padding:8px 10px;margin:0 0 14px;border:1px solid var(--line);border-radius:6px;font:inherit;color:inherit;background:transparent}
     input:focus{outline:2px solid var(--accent);outline-offset:-1px}
-    button{width:100%;padding:9px 12px;border:0;border-radius:6px;font:inherit;font-weight:600;color:#fff;background:var(--accent);cursor:pointer}
+    button{width:100%;padding:9px 12px;border:0;border-radius:6px;font:inherit;font-weight:600;color:var(--on-accent);background:var(--accent);cursor:pointer}
     button:disabled{opacity:.6;cursor:default}
     #status{min-height:21px;margin:12px 0 0}
     #status.error{color:var(--bad)}
@@ -725,8 +744,7 @@ async function startSetup(setup, connect) {
           const opened = await connect(config);
           sendJson(res, 200, { url: opened.url });
         } catch (error) {
-          // Only the message is returned; it never contains the key.
-          sendJson(res, 400, { error: clip(error instanceof Error ? error.message : String(error), 300) || "Could not connect to Markdoc" });
+          sendJson(res, 400, { error: typeof error?.publicMessage === "string" ? error.publicMessage : SETUP_FALLBACK_ERROR });
         }
         return;
       }
@@ -737,7 +755,8 @@ async function startSetup(setup, connect) {
         res.end();
         return;
       }
-      sendJson(res, Number.isInteger(error?.status) ? error.status : 500, { error: error instanceof Error ? error.message : "Setup failed" });
+      const status = Number.isInteger(error?.status) ? error.status : 500;
+      sendJson(res, status, { error: status === 500 ? "Setup failed" : error.message });
     });
   });
   await new Promise((resolve, reject) => {
@@ -950,10 +969,10 @@ async function pollEvents(entry, session, fetchImpl, sessionState, revision, sig
   }
 }
 
-async function startTracking(entry, session, fetchImpl, sessionState) {
+async function startTracking(entry, session, fetchImpl, sessionState, firstFetch = fetchImpl) {
   const controller = new AbortController();
   entry.abort = controller;
-  await setPresence(entry, fetchImpl, "idle");
+  await setPresence(entry, firstFetch, "idle");
   if (entry.closed || controller.signal.aborted) return false;
   entry.presenceTimer = setInterval(() => {
     void setPresence(entry, fetchImpl, "idle").catch((error) => logFailure(session, `Markdoc presence refresh failed for ${entry.documentId}`, error));
@@ -1059,8 +1078,10 @@ export async function startMarkdocExtension({
     return entry;
   };
 
-  const openDocument = async (instanceId, documentId, config) => {
-    const [details, agent] = await Promise.all([documentDetails(fetchImpl, config, documentId), agentDetails(fetchImpl, config)]);
+  // `requestFetch` bounds the opening requests (the setup form passes one with a timeout); the shell and polling keep
+  // the long-lived fetch.
+  const openDocument = async (instanceId, documentId, config, requestFetch = fetchImpl) => {
+    const [details, agent] = await Promise.all([documentDetails(requestFetch, config, documentId), agentDetails(requestFetch, config)]);
     const entry = {
       instanceId,
       config,
@@ -1090,7 +1111,7 @@ export async function startMarkdocExtension({
     try {
       await startShell(entry, fetchImpl);
       instances.set(entry.instanceId, entry);
-      if (!(await startTracking(entry, session, fetchImpl, sessionState))) throw new Error("Canvas closed while opening");
+      if (!(await startTracking(entry, session, fetchImpl, sessionState, requestFetch))) throw new Error("Canvas closed while opening");
     } catch (error) {
       if (entry.server) await closeServer(entry.server);
       instances.delete(entry.instanceId);
@@ -1108,6 +1129,7 @@ export async function startMarkdocExtension({
     if (!setup) return;
     setups.delete(instanceId);
     setup.closed = true;
+    setup.abort.abort();
     if (setup.server) await closeServer(setup.server);
   };
 
@@ -1123,22 +1145,25 @@ export async function startMarkdocExtension({
       shellUrl: "",
       server: null,
       attempts: 0,
+      abort: new AbortController(),
       closed: false,
     };
+    const isClosed = () => setup.closed || setup.abort.signal.aborted || setups.get(instanceId) !== setup;
     const connect = (config) => serializeLifecycle(async () => {
-      if (setup.closed || setups.get(instanceId) !== setup) throw new Error("The canvas was closed; open it again");
       try {
-        await agentDetails(fetchImpl, config);
+        if (isClosed()) throw new Error("Canvas closed");
+        const signal = AbortSignal.any([setup.abort.signal, AbortSignal.timeout(SETUP_CONNECT_TIMEOUT_MS)]);
+        const requestFetch = (url, init = {}) => fetchImpl(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal });
+        await agentDetails(requestFetch, config);
+        const opened = await openDocument(instanceId, documentId, config, requestFetch);
+        connectedConfig = config;
+        setups.delete(instanceId);
+        setup.shellUrl = opened.url;
+        instances.get(instanceId).setupServer = setup.server;
+        return opened;
       } catch (error) {
-        if (/\((401|403)\)/.test(error instanceof Error ? error.message : "")) throw new Error("Markdoc did not accept that access key; check that you copied all of it and that it has not expired or been revoked");
-        throw error;
+        throw Object.assign(new Error("Could not connect"), { publicMessage: setupErrorMessage(error, { closed: isClosed() }) });
       }
-      const opened = await openDocument(instanceId, documentId, config);
-      connectedConfig = config;
-      setups.delete(instanceId);
-      setup.shellUrl = opened.url;
-      instances.get(instanceId).setupServer = setup.server;
-      return opened;
     });
     await startSetup(setup, connect);
     setups.set(instanceId, setup);
@@ -1282,11 +1307,15 @@ export async function startMarkdocExtension({
         });
       }
     }),
-    onClose: (ctx) => serializeLifecycle(async () => {
-      await closeSetup(ctx.instanceId);
-      const entry = instances.get(ctx.instanceId);
-      if (entry) await stopEntry(entry);
-    }),
+    onClose: (ctx) => {
+      // Cancel an in-flight Connect now; otherwise this close would wait behind it in the lifecycle queue.
+      setups.get(ctx.instanceId)?.abort.abort();
+      return serializeLifecycle(async () => {
+        await closeSetup(ctx.instanceId);
+        const entry = instances.get(ctx.instanceId);
+        if (entry) await stopEntry(entry);
+      });
+    },
   });
 
   session = await joinSession({
