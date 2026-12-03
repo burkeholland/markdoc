@@ -250,6 +250,10 @@ describe("GET /api/agent/documents/:id/events — own writes", () => {
       expect(seen).toContain("burst-ref-after");
       expect(seen).toHaveLength(202);
       expect(new Set(seen).size).toBe(202);
+
+      // notify() keeps the id but moves the time forward when an edit re-addresses the mention; it is delivered again.
+      await db.execute(sql`update notification set created_at = created_at + interval '1 second' where id = 'burst-after'`);
+      expect(refsOf(await read(since))).toEqual(["burst-ref-after"]);
     }
   });
 

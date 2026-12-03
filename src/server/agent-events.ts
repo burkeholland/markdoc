@@ -25,7 +25,9 @@ const TEXT_CACHE_PER_DOC = 4;
  */
 function afterCursor(column: Parameters<typeof gte>[0], idColumn: Parameters<typeof notInArray>[0], ms: number, ids: string[] | null) {
   // Already-returned boundary rows are excluded before LIMIT, so a full page of them cannot stall the cursor.
-  return ids === null ? gte(column, new Date(ms + 1)) : and(gte(column, new Date(ms)), ids.length > 0 ? notInArray(idColumn, ids) : undefined);
+  // Only inside the boundary millisecond: notify() keeps a row's id when it moves its time forward.
+  if (ids === null || ids.length === 0) return gte(column, new Date(ids === null ? ms + 1 : ms));
+  return and(gte(column, new Date(ms)), or(gte(column, new Date(ms + 1)), notInArray(idColumn, ids)));
 }
 
 /** Whether a row is new to the cursor; when it is, records it as the high-water mark of `next`. */
