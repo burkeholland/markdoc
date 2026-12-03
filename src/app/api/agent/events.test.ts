@@ -208,6 +208,17 @@ describe("GET /api/agent/documents/:id/events — own writes", () => {
     expect(first.events.map((e) => e.type)).toContain("mention");
     const next = (await (await asAgent(() => GET_ALL_EVENTS(req(`/api/agent/events?since=${first.cursor}`)))).json()) as Page;
     expect(next.events).toEqual([]);
+
+    // A later mention in the same millisecond as the cursor is still delivered, once.
+    await notify({ userLogin: owner.login, documentId: docId, kind: "mention", actorLogin: cam.login, refId: "same-ms-mention", snippet: "@olive/Copilot-CLI also" });
+    await db.execute(
+      sql`update notification set created_at = (select date_trunc('milliseconds', created_at) + interval '950 microseconds' from notification where ref_id = 'sub-ms-mention') where ref_id = 'same-ms-mention'`,
+    );
+    const late = await watch(`?since=${again.cursor}`);
+    expect(late.events.filter((e) => e.type === "mention").map((e) => (e as { refId: string }).refId)).toEqual(["same-ms-mention"]);
+    expect((await watch(`?since=${late.cursor}`)).events).toEqual([]);
+    const lateInbox = (await (await asAgent(() => GET_ALL_EVENTS(req(`/api/agent/events?since=${next.cursor}`)))).json()) as Page;
+    expect(lateInbox.events.filter((e) => e.type === "mention").map((e) => (e as { refId: string }).refId)).toEqual(["same-ms-mention"]);
   });
 
   it("parses includeSelf and explains content changes from recorded writes", () => {

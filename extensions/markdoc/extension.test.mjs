@@ -961,21 +961,23 @@ test("backs off on 429 using Retry-After, reports an outage once, and never tigh
       if (url.pathname === "/api/agent/documents/doc-1/events") {
         reads += 1;
         readTimes.push(Date.now());
+        // Counted until the response closes (sent or aborted), so overlapping polls from one panel show up.
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
-        try {
-          if (!url.searchParams.get("since")) return res.end(JSON.stringify({ cursor: "c0", events: [] }));
-          if (refuse > 0) {
-            refuse -= 1;
-            res.statusCode = 429;
-            res.setHeader("Retry-After", "1");
-            return res.end(JSON.stringify({ error: "Rate limit exceeded. Retry in 1 s.", retryAfter: 1 }));
-          }
-          // A long poll that comes straight back with nothing new (#2648).
-          return res.end(JSON.stringify({ cursor: `c${reads}`, events: [] }));
-        } finally {
+        res.once("close", () => {
           inFlight -= 1;
+        });
+        if (!url.searchParams.get("since")) return res.end(JSON.stringify({ cursor: "c0", events: [] }));
+        if (refuse > 0) {
+          refuse -= 1;
+          res.statusCode = 429;
+          res.setHeader("Retry-After", "1");
+          return res.end(JSON.stringify({ error: "Rate limit exceeded. Retry in 1 s.", retryAfter: 1 }));
         }
+        // A long poll that comes back early with nothing new (#2648).
+        await delay(150);
+        if (!res.destroyed) res.end(JSON.stringify({ cursor: `c${reads}`, events: [] }));
+        return;
       }
       res.statusCode = 404;
       res.end();
