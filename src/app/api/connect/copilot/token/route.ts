@@ -27,7 +27,9 @@ export const POST = noStore(handler(async (req: Request) => {
       const created = await issueCanvasAgentToken(redeemed.userId, CONNECT_TOKEN_NAME, isCanvasAgentName, { scope: redeemed.scope, expiresInDays: CONNECT_TOKEN_DAYS });
       return json({ token: created.token, name: created.name, scope: created.scope, expiresAt: created.expiresAt?.toISOString() ?? null }, { status: 201 });
     } catch (error) {
-      if (!(error instanceof AgentMentionConflictError) || attempt >= MAX_ATTEMPTS) throw error;
+      if (!(error instanceof AgentMentionConflictError)) throw error;
+      // A key with a look-alike name (say "Copilot-app") holds the @-mention; leave it alone and say what to rename.
+      if (attempt >= MAX_ATTEMPTS) throw new HttpError(409, "Another key uses the @-mention copilot-app; rename it under Settings -> Agents & API access and sign in again");
     }
   }
 }));

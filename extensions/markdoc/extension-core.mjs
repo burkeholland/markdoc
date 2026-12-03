@@ -676,6 +676,7 @@ function setupErrorMessage(error, { closed }) {
   if (error?.name === "TimeoutError") return "Markdoc did not answer in time; try signing in again";
   const message = error instanceof Error ? error.message : "";
   if (/^Markdoc POST \/api\/connect\/copilot\/token failed \(400\)/.test(message)) return "That sign-in expired or was already used; sign in again";
+  if (/^Markdoc POST \/api\/connect\/copilot\/token failed \(409\)/.test(message)) return "Another Markdoc key already uses the @-mention copilot-app; rename it in Markdoc Settings and sign in again";
   if (/^Markdoc \w+ \S+ failed \((401|403)\)/.test(message)) return "Markdoc did not accept the sign-in; sign in again";
   if (/^Markdoc \w+ \S+ failed \(404\)/.test(message)) return "Markdoc could not find this document, or your account cannot open it";
   if (/^MARKDOC_TOKEN needs a unique @mention name/.test(message)) return "Another agent already uses the name Copilot app; rename it in Markdoc Settings and sign in again";

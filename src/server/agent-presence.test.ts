@@ -18,7 +18,7 @@ vi.mock("next/headers", () => ({ headers: async () => requestHeaders }));
 
 const { getDb, schema } = await import("@/server/db");
 const { createDocument, upsertCollaborator } = await import("@/server/documents");
-const { createApiToken, setCollaboratorsMayAsk } = await import("@/server/tokens");
+const { createApiToken, revokeApiToken, setCollaboratorsMayAsk } = await import("@/server/tokens");
 const { createCollabServer, shutdownCollab } = await import("@/server/collab/hocuspocus");
 const { attachCollab } = await import("@/server/collab/ws");
 const { registerCollab } = await import("@/server/collab/registry");
@@ -309,6 +309,17 @@ describe("agents in the @-mention picker", () => {
 
     presence.setAgentPresence(docId, agentActor("Copilot app"), { state: "left" }, t0 + 1);
     expect(await names()).not.toContain("Copilot app");
+  });
+
+  it("a poll already waiting when its key is revoked returns 401, not the new events (#2650)", async () => {
+    const old = await createApiToken(owner.id, "Copilot app 7");
+    const { cursor } = (await (await asAgent(() => GET_EVENTS(req(`/api/agent/documents/${docId}/events`), params(docId)), old.token)).json()) as { cursor: string };
+    const waiting = asAgent(() => GET_EVENTS(req(`/api/agent/documents/${docId}/events?since=${cursor}&wait=20`), params(docId)), old.token);
+    await sleep(100);
+    expect(await revokeApiToken(owner.id, old.id)).toBe(true);
+    const add = await asHuman(() => POST_COMMENTS(req(`/api/documents/${docId}/comments`, { action: "add", quote: "Second paragraph", body: "@olive/Copilot-app-7 after revoke" }), params(docId)));
+    expect(add.status).toBe(200);
+    expect((await waiting).status).toBe(401);
   });
 
   it("@owner/Agent by the owner returns every named agent target without badging the owner", async () => {
