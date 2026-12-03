@@ -22,6 +22,7 @@ const { GET: GET_EVENTS } = await import("@/app/api/agent/documents/[id]/events/
 const { GET: GET_ALL_EVENTS } = await import("@/app/api/agent/events/route");
 const { PATCH: PATCH_CONTENT } = await import("@/app/api/documents/[id]/content/route");
 const { POST: POST_COMMENTS } = await import("@/app/api/documents/[id]/comments/route");
+const { createReview } = await import("@/server/reviews");
 
 interface EventActor {
   id: string | null;
@@ -193,6 +194,20 @@ describe("GET /api/agent/documents/:id/events — own writes", () => {
     // Another agent of the same user did not join either thread.
     const scribePage = await watch(`?since=${cursor}&wait=5`, scribe);
     expect(scribePage.events.filter((e) => e.type === "comment.replied").map((e) => (e as Ev & { joined?: boolean }).joined)).toEqual([false, false, false]);
+  });
+
+  it("counts a thread the token opened in a review as joined", async () => {
+    const { review } = await createReview(docId, { ...owner, agent: "Copilot CLI" }, "owner", {
+      summary: "One note.",
+      verdict: "comment",
+      comments: [{ quote: "First paragraph", body: "Consider a stronger opening." }],
+    });
+    const [threadId] = review.threadIds;
+    const cursor = await cursorNow();
+    const res = await as(cam, () => POST_COMMENTS(req(`/api/documents/${docId}/comments`, { action: "reply", threadId, body: "Agreed, what would you suggest?" }), params(docId)));
+    expect(res.status).toBe(200);
+    const page = await watch(`?since=${cursor}&wait=5`);
+    expect(page.events.filter((e) => e.type === "comment.replied").map((e) => (e as Ev & { joined?: boolean }).joined)).toEqual([true]);
   });
 
   it("only returns cross-document mentions for documents the token user can open", async () => {

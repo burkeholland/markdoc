@@ -192,7 +192,8 @@ function pushPriority(event) {
   return PUSH_PRIORITY[event.type] ?? 2;
 }
 
-function pushable(event, entry) {
+// `deferJoin` keeps a reply whose thread may be joined by an earlier push on the same page; the send loop checks again.
+function pushable(event, entry, { deferJoin = false } = {}) {
   if (!PUSH_EVENT_TYPES.has(event.type)) return false;
   if (event.type === "mention") {
     const namedAgents = Array.isArray(event.agents) ? event.agents.map((agent) => String(agent).toLowerCase()) : [];
@@ -206,7 +207,7 @@ function pushable(event, entry) {
   // an agent is left to the `mention` event, so it is never pushed twice.
   if (event.type === "comment.replied") {
     if (event.actor?.self || !event.threadId || event.namesAgent === true || namesAnyAgent(event)) return false;
-    return event.joined === true || Boolean(entry.joinedThreads?.has(event.threadId));
+    return deferJoin || event.joined === true || Boolean(entry.joinedThreads?.has(event.threadId));
   }
   return true;
 }
@@ -1140,19 +1141,19 @@ async function pollEvents(entry, session, fetchImpl, sessionState, revision, sig
       const page = await fetchPage(entry.cursor, 55);
       if (!current()) break;
       let cursor = page.cursor;
-      let events = (Array.isArray(page.events) ? page.events : []).filter((event) => pushable(event, entry) && !entry.seen.has(eventKey(event)));
+      let events = (Array.isArray(page.events) ? page.events : []).filter((event) => pushable(event, entry, { deferJoin: true }) && !entry.seen.has(eventKey(event)));
       // A comment that mentions this agent is one ask, but its request arrives one round trip later. Wait briefly for
       // it so the person gets a single, claimable push instead of a mention push and then a request push.
       if (cursor && awaitsRequest(events)) {
         const peek = await fetchPage(cursor, REQUEST_PEEK_WAIT_S);
         if (!current()) break;
         cursor = peek.cursor ?? cursor;
-        events = events.concat((Array.isArray(peek.events) ? peek.events : []).filter((event) => pushable(event, entry)));
+        events = events.concat((Array.isArray(peek.events) ? peek.events : []).filter((event) => pushable(event, entry, { deferJoin: true })));
       }
       events.sort((a, b) => pushPriority(a) - pushPriority(b));
       for (const event of events) {
         if (!current()) break;
-        if (entry.seen.has(eventKey(event))) continue;
+        if (entry.seen.has(eventKey(event)) || !pushable(event, entry)) continue;
         const title = clip(event.documentTitle || entry.title, 160) || "Untitled";
         const mode = sessionState.idle ? "immediate" : "enqueue";
         sessionState.idle = false;

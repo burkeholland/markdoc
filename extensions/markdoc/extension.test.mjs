@@ -658,6 +658,29 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
     assert.match(sends[10].displayPrompt, /Burke replied: wait, how did you respond so fast\?/);
     assert.match(sends[11].prompt, /threadId: thread-legacy/);
 
+    // A request and an unmentioned follow-up on one page: the request joins the thread before the reply is checked.
+    queuedEvents.push(
+      reply("thread-fresh", "and keep it short", "2026-08-28T00:00:16.000Z", { joined: false }),
+      {
+        type: "request.created",
+        documentId: "doc-1",
+        documentTitle: "Launch plan",
+        requestId: "req-fresh",
+        threadId: "thread-fresh",
+        by: "Burke",
+        mode: "comment",
+        instruction: "summarize this",
+        quote: null,
+        actor: { id: "user-1", name: "Burke", kind: "user" },
+        at: "2026-08-28T00:00:15.000Z",
+      },
+    );
+    await until(() => sends.length >= 14);
+    await delay(400);
+    assert.equal(sends.length, 14);
+    assert.match(sends[12].prompt, /requestId: req-fresh/);
+    assert.match(sends[13].prompt, /comment: and keep it short/);
+
     await assert.rejects(
       canvasOptions.open({ instanceId: "instance-2", input: { id: "doc-1" } }),
       /Only one Markdoc canvas/,
@@ -689,13 +712,13 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
         at: "2026-08-28T00:00:03.000Z",
       },
     );
-    await until(() => sends.length === 13);
+    await until(() => sends.length === 15);
     const closing = canvasOptions.onClose({ instanceId: "instance-1" });
     await delay(20);
     releaseSend();
     await closing;
     await delay(20);
-    assert.equal(sends.length, 13);
+    assert.equal(sends.length, 15);
     assert.equal(runtime.instances.size, 0);
     assert.deepEqual(presence.map((item) => item.state), ["idle", "left"]);
   } finally {

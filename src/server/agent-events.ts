@@ -385,6 +385,15 @@ async function markJoinedThreads(docId: string, selfId: string | null, events: A
       ),
     );
   const joined = new Set(rows.map((r) => r.threadId));
+  // A review the token submitted opens its comment threads without `comment.add` rows of their own.
+  const reviews = await db
+    .select({ detail: schema.activity.detail })
+    .from(schema.activity)
+    .where(and(eq(schema.activity.documentId, docId), eq(schema.activity.actorId, selfId), eq(schema.activity.action, "review.create")));
+  for (const { detail } of reviews) {
+    const ids = (detail as { threadIds?: unknown } | null)?.threadIds;
+    if (Array.isArray(ids)) for (const id of ids) if (typeof id === "string") joined.add(id);
+  }
   for (const e of replies) e.joined = !e.namesAgent && joined.has(e.threadId as string);
 }
 
