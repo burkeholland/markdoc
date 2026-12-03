@@ -3577,7 +3577,7 @@ export function EditorShell({
                       // Read-only stand-in until the live text is in; `inert` keeps its links and headings out of focus and a11y order.
                       <div className={RICH_PLACEHOLDER_BOX} data-testid="rich-placeholder" aria-hidden="true" inert dangerouslySetInnerHTML={{ __html: initialHtml }} />
                     )}
-                    <SelectionBubble view={richView} session={session} actions={actions} format={format} containerRef={richScrollRef} onComment={startComment} onLink={openLink} />
+                    <SelectionBubble view={richView} session={session} actions={actions} format={format} containerRef={richScrollRef} onComment={startComment} onLink={openLink} covered={Boolean(panel) && (isPhone || isTablet)} />
                     <TableMenu view={richView} session={session} actions={actions} format={format} containerRef={richScrollRef} />
                     <SlashMenu view={richView} session={session} controller={slashMenu} containerRef={richScrollRef} onImage={openImage} onVideo={openVideo} onCard={openCard} onLink={openLink} onComment={startComment} onConnectAgent={openConnectAgent} />
                     <RichPane

@@ -133,6 +133,7 @@ export function SelectionBubble({
   containerRef,
   onComment,
   onLink,
+  covered = false,
 }: {
   view: EditorView | null;
   session: CollabSession;
@@ -141,10 +142,13 @@ export function SelectionBubble({
   containerRef: React.RefObject<HTMLElement | null>;
   onComment: () => void;
   onLink: () => void;
+  /** A sheet or overlay panel is over the editor. The bubble lives in the top layer and would paint above it. */
+  covered?: boolean;
 }) {
   const [geometry, setGeometry] = useState<BubbleGeometry | null>(null);
   const [requestedRovingIndex, setRovingIndex] = useState(-1);
   const ownerRef = useRef<BubbleOwner | null>(null);
+  const coveredRef = useRef(covered);
   const shown = Boolean(geometry && geometry.view === view);
   // Comment hides the bubble under the pointer: its place is kept for the rest of the gesture.
   const placeHold = usePlaceHold(!shown);
@@ -217,7 +221,7 @@ export function SelectionBubble({
       const ownsFocus = view.hasFocus() || Boolean(document.activeElement && layer.contains(document.activeElement));
       if (dismissed && !stillDismissed()) dismissed = null;
       // A selected link card (#2317) has its own controls, and none of the bubble's formats apply to it.
-      if (dismissed || empty || selectedCard(view.state) || !ownsFocus || pointerDown || session.activeSurface !== "rich" || !(session.canEdit || session.canCreateComment)) {
+      if (coveredRef.current || dismissed || empty || selectedCard(view.state) || !ownsFocus || pointerDown || session.activeSurface !== "rich" || !(session.canEdit || session.canCreateComment)) {
         hide();
         return;
       }
@@ -436,7 +440,12 @@ export function SelectionBubble({
   // Format changes carry every editor selection update into the shared geometry scheduler.
   useLayoutEffect(() => ownerRef.current?.schedule(), [format]);
 
-  if (!geometry || !shown) return placeHold.shield;
+  useLayoutEffect(() => {
+    coveredRef.current = covered;
+    ownerRef.current?.schedule();
+  }, [covered]);
+
+  if (!geometry || !shown || covered) return placeHold.shield;
   const { position: pos, placement, layer } = geometry;
   const canEdit = session.canEdit;
   const canCreateComment = session.canCreateComment;

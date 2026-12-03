@@ -629,3 +629,103 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
     await close(markdoc);
   }
 });
+
+test("asks for the address and key in the canvas when they are not set, and keeps the key out of URLs, pages, and logs", { timeout: 60_000 }, async () => {
+  const key = "mdk_setup-key-not-a-real-secret";
+  const markdoc = createServer((req, res) => {
+    void (async () => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      const json = (value, status = 200) => {
+        res.statusCode = status;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(value));
+      };
+      if (req.headers.authorization !== `Bearer ${key}`) return json({ error: "Invalid token" }, 401);
+      if (url.pathname === "/api/me") return json({ user: { login: "burke" }, agent: "Copilot app", agentMention: { slug: "Copilot-app", unique: true } });
+      if (url.pathname === "/api/documents/doc-1") return json({ document: { id: "doc-1", title: "Launch plan" } });
+      if (url.pathname === "/api/agent/documents/doc-1/presence") return json({ ok: true });
+      if (url.pathname === "/api/agent/documents/doc-1/events") {
+        await delay(50);
+        return json({ cursor: "c", events: [] });
+      }
+      json({ error: "Not found" }, 404);
+    })();
+  });
+  const origin = await listen(markdoc);
+  const logs = [];
+  let canvasOptions;
+  const start = (environment) => startMarkdocExtension({
+    createCanvas: (options) => {
+      canvasOptions = options;
+      return options;
+    },
+    joinSession: async () => ({ send: async () => "m", on: () => {}, log: async (message) => logs.push(message) }),
+    environment,
+  });
+
+  const prefilled = await start({ MARKDOC_URL: origin });
+  const prefilledSetup = await canvasOptions.open({ instanceId: "prefill", input: { id: "doc-1" } });
+  assert.match(await (await fetch(prefilledSetup.url)).text(), new RegExp(`value="${origin}"`), "a set MARKDOC_URL fills in the address");
+  await canvasOptions.onClose({ instanceId: "prefill" });
+  await assert.rejects(fetch(prefilledSetup.url), "closing the canvas stops the setup page");
+  assert.equal(prefilled.instances.size, 0);
+
+  const runtime = await start({});
+  try {
+    const setup = await canvasOptions.open({ instanceId: "instance-1", input: { id: "doc-1" } });
+    assert.equal(setup.title, "Connect Markdoc");
+    assert.match(setup.url, /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]{32}$/);
+    assert.equal(runtime.instances.size, 0);
+    const port = new URL(setup.url).port;
+    assert.equal(await requestWithHost(setup.url, `unrelated.invalid:${port}`), 421);
+    const page = await fetch(setup.url);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("content-security-policy"), /form-action 'none'/);
+    assert.match(await page.text(), /<input id="token" name="token" type="password"/);
+    const action = (name) => canvasOptions.actions.find((item) => item.name === name).handler;
+    assert.throws(() => action("get_view_state")({ instanceId: "instance-1", input: {} }), /not connected yet/);
+    await assert.rejects(canvasOptions.open({ instanceId: "instance-2", input: { id: "doc-1" } }), /Only one Markdoc canvas/);
+
+    const setupOrigin = new URL(setup.url).origin;
+    const connect = (body, headers = {}) => fetch(`${setup.url}/connect`, {
+      method: "POST",
+      headers: { Origin: setupOrigin, "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    });
+    assert.equal((await connect({ url: origin, token: key }, { Origin: "http://evil.invalid" })).status, 403);
+    assert.equal((await connect({ url: origin, token: key }, { "Content-Type": "text/plain" })).status, 403);
+    const wrongKey = await connect({ url: origin, token: "mdk_wrong" });
+    assert.equal(wrongKey.status, 400);
+    const wrongKeyBody = await wrongKey.text();
+    assert.match(wrongKeyBody, /did not accept that access key/);
+    assert.doesNotMatch(wrongKeyBody, /mdk_wrong/);
+    const withPath = await connect({ url: `${origin}/d/doc-1`, token: key });
+    assert.equal(withPath.status, 400);
+    assert.match((await withPath.json()).error, /with no path/);
+    assert.equal(runtime.instances.size, 0);
+
+    const connected = await connect({ url: origin, token: key });
+    assert.equal(connected.status, 200);
+    const connectedText = await connected.text();
+    assert.doesNotMatch(connectedText, new RegExp(key));
+    const { url: shellUrl } = JSON.parse(connectedText);
+    assert.match(shellUrl, /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+$/);
+    assert.equal(runtime.instances.get("instance-1").documentId, "doc-1");
+    assert.doesNotMatch(await (await fetch(shellUrl)).text(), new RegExp(key));
+    const handedOver = await fetch(setup.url, { redirect: "manual" });
+    assert.equal(handedOver.status, 302, "a panel that reloads the setup address lands in the editor");
+    assert.equal(handedOver.headers.get("location"), shellUrl);
+    assert.equal((await connect({ url: origin, token: key })).status, 409);
+    assert.equal(action("get_view_state")({ instanceId: "instance-1", input: {} }).available, false);
+
+    await canvasOptions.onClose({ instanceId: "instance-1" });
+    await assert.rejects(fetch(setup.url), "closing the canvas stops the setup address too");
+    const reopened = await canvasOptions.open({ instanceId: "instance-3", input: { id: "doc-1" } });
+    assert.equal(reopened.title, "Launch plan", "the entered settings last for the rest of the session");
+    await canvasOptions.onClose({ instanceId: "instance-3" });
+    assert.equal(logs.some((message) => String(message).includes(key)), false);
+  } finally {
+    for (const instanceId of [...runtime.instances.keys()]) await canvasOptions.onClose({ instanceId });
+    await close(markdoc);
+  }
+});
