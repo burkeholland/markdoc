@@ -168,6 +168,30 @@ describe("GET /api/agent/documents/:id/events — own writes", () => {
     expect(page.events.find((e) => e.type === "mention")!.agent).toBe("Copilot-CLI");
   });
 
+  it("marks a reply joined only in threads the token has commented in", async () => {
+    const postAs = async (who: Actor | null, body: unknown, bearer?: string) => {
+      const res = await as(who, () => POST_COMMENTS(req(`/api/documents/${docId}/comments`, body), params(docId)), bearer);
+      expect(res.status).toBe(200);
+      return (await res.json()) as { id: string };
+    };
+    const joinedThread = await postAs(cam, { action: "add", quote: "First paragraph", body: "Can someone look at this?" });
+    const otherThread = await postAs(cam, { action: "add", quote: "First paragraph", body: "Unrelated note." });
+    await postAs(null, { action: "reply", threadId: joinedThread.id, body: "On it." }, token);
+    const cursor = await cursorNow();
+
+    await postAs(cam, { action: "reply", threadId: joinedThread.id, body: "Wait, how did you answer so fast?" });
+    await postAs(cam, { action: "reply", threadId: otherThread.id, body: "Just me again." });
+    const page = await watch(`?since=${cursor}&wait=5`);
+    const replies = page.events.filter((e) => e.type === "comment.replied") as (Ev & { threadId: string; joined?: boolean })[];
+    expect(replies.map((e) => [e.threadId, e.joined])).toEqual([
+      [joinedThread.id, true],
+      [otherThread.id, false],
+    ]);
+    // Another agent of the same user did not join either thread.
+    const scribePage = await watch(`?since=${cursor}&wait=5`, scribe);
+    expect(scribePage.events.filter((e) => e.type === "comment.replied").map((e) => (e as Ev & { joined?: boolean }).joined)).toEqual([false, false]);
+  });
+
   it("only returns cross-document mentions for documents the token user can open", async () => {
     const privateDoc = await createDocument({ ownerId: owner.id, title: "Private instructions" });
     const linkedDoc = await createDocument({ ownerId: owner.id, title: "Linked instructions" });

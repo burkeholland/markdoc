@@ -4,7 +4,7 @@ import { lookup } from "node:dns/promises";
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
 
-const PUSH_EVENT_TYPES = new Set(["request.created", "mention", "comment.added", "review.created"]);
+const PUSH_EVENT_TYPES = new Set(["request.created", "mention", "comment.added", "comment.replied", "review.created"]);
 const ID = { type: "string", minLength: 1 };
 const IF_HASH = { type: "string", description: "The contentHash from markdoc_canvas_read_document. When the document changed since, the call fails instead of writing; re-read and retry." };
 const objectSchema = (properties, required) => ({ type: "object", properties, required, additionalProperties: false });
@@ -202,13 +202,19 @@ function pushable(event, entry) {
     return eventTargetsAgent(event, entry);
   }
   if (event.type === "comment.added") return eventTargetsAgent(event, entry);
+  // A reply in a thread this agent joined continues that conversation without a fresh @mention. A reply that names
+  // an agent is left to the `mention` event, so it is never pushed twice.
+  if (event.type === "comment.replied") {
+    if (event.actor?.self || !event.threadId || namesAnyAgent(event)) return false;
+    return event.joined === true || Boolean(entry.joinedThreads?.has(event.threadId));
+  }
   return true;
 }
 
 function conversationThread(event) {
   if (event.type === "request.created") return event.threadId ?? null;
   if (event.type === "mention") return mentionThread(event);
-  if (event.type === "comment.added") return event.threadId ?? null;
+  if (event.type === "comment.added" || event.type === "comment.replied") return event.threadId ?? null;
   return null;
 }
 
@@ -222,8 +228,16 @@ function agentMentionSlug(name) {
   return name.replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 39) || "agent";
 }
 
+function namedAgents(event) {
+  return [...String(event.body ?? event.snippet ?? "").matchAll(/(?:^|[^A-Za-z0-9_])@([A-Za-z0-9-]{1,39}(?:_[A-Za-z0-9]{1,37})?)\/([A-Za-z0-9-]{1,39})(?![A-Za-z0-9-])/g)];
+}
+
+function namesAnyAgent(event) {
+  return namedAgents(event).length > 0;
+}
+
 function eventTargetsAgent(event, entry) {
-  const named = [...String(event.body ?? event.snippet ?? "").matchAll(/(?:^|[^A-Za-z0-9_])@([A-Za-z0-9-]{1,39}(?:_[A-Za-z0-9]{1,37})?)\/([A-Za-z0-9-]{1,39})(?![A-Za-z0-9-])/g)];
+  const named = namedAgents(event);
   if (named.length === 0) return true;
   return named.some((match) => match[1].toLowerCase() === entry.userLogin.toLowerCase() && match[2].toLowerCase() === entry.agentSlug.toLowerCase());
 }
@@ -417,7 +431,7 @@ export function instructionForEvent(event, title) {
     ].join("\n");
   }
   return [
-    "Respond to this new Markdoc comment now.",
+    event.type === "comment.replied" ? "Someone replied in a Markdoc thread you are part of. Respond in that thread now." : "Respond to this new Markdoc comment now.",
     boundary,
     `documentId: ${event.documentId}`,
     "requestId: (none)",
@@ -434,6 +448,7 @@ export function displayPromptForEvent(event, title) {
   if (event.type === "request.created") action = `asked: ${clip(event.instruction, 90) || "work on this document"}`;
   else if (event.type === "mention") action = `mentioned you: ${clip(event.snippet, 90) || "in a comment"}`;
   else if (event.type === "review.created") action = `left a review: ${clip(event.summary, 90) || event.verdict || "review"}`;
+  else if (event.type === "comment.replied") action = `replied: ${clip(event.body, 90) || "in a thread you joined"}`;
   else action = `commented: ${clip(event.body, 90) || quoteFor(event) || "new comment"}`;
   return clip(`Markdoc: ${actorName(event)} ${action} in ${title}`, 240);
 }
@@ -1155,6 +1170,8 @@ async function pollEvents(entry, session, fetchImpl, sessionState, revision, sig
         }
         if (!current()) break;
         for (const key of eventKeys(event)) rememberEvent(entry, key);
+        const thread = conversationThread(event);
+        if (thread) entry.joinedThreads?.add(thread);
         pushed += 1;
       }
       if (current()) entry.cursor = cursor;
@@ -1339,6 +1356,7 @@ export async function startMarkdocExtension({
       revision: 0,
       cursor: null,
       seen: new Set(),
+    joinedThreads: new Set(),
       abort: null,
       pollTask: null,
       presenceTimer: null,

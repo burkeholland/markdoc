@@ -64,7 +64,19 @@ export interface EventActor {
 
 export type AgentEvent =
   | { type: "content.changed"; documentId: string; contentHash: string; previousHash: string | null; diff: string | null; truncated: boolean; actor: EventActor; at: string }
-  | { type: "comment.added" | "comment.replied" | "comment.resolved"; documentId: string; threadId: string | null; author: string; authorKind: string; body: string; quote: string | null; actor: EventActor; at: string }
+  | {
+      type: "comment.added" | "comment.replied" | "comment.resolved";
+      documentId: string;
+      threadId: string | null;
+      author: string;
+      authorKind: string;
+      body: string;
+      quote: string | null;
+      actor: EventActor;
+      at: string;
+      /** On `comment.replied`: the polling token has itself commented or replied in this thread. */
+      joined?: boolean;
+    }
   | { type: "suggestion.accepted" | "suggestion.rejected"; documentId: string; threadId: string | null; replyId?: string; by: string; byKind: string; author: string | null; quote: string | null; actor: EventActor; at: string }
   | { type: "review.created"; documentId: string; reviewId: string; by: string; byKind: string; verdict: string; summary: string; comments: number; suggestions: number; threadIds: string[]; actor: EventActor; at: string }
   | { type: "mention"; documentId: string; documentTitle: string | null; refId: string; threadId: string | null; by: string | null; byLogin: string | null; snippet: string; agent: string | null; agents: string[]; actor: EventActor; at: string }
@@ -348,6 +360,32 @@ async function resolveLogins(events: AgentEvent[]) {
   }
 }
 
+/**
+ * Marks replies in threads the polling token has commented or replied in, so a watcher can follow a conversation
+ * it joined without the person @mentioning it again on every reply.
+ */
+async function markJoinedThreads(docId: string, selfId: string | null, events: AgentEvent[]) {
+  if (!selfId) return;
+  const replies = events.filter((e): e is Extract<AgentEvent, { type: "comment.added" | "comment.replied" | "comment.resolved" }> => e.type === "comment.replied" && e.threadId !== null && !e.actor.self);
+  if (replies.length === 0) return;
+  const threadIds = [...new Set(replies.map((e) => e.threadId as string))];
+  const db = await getDb();
+  const threadId = sql<string>`${schema.activity.detail}->>'threadId'`;
+  const rows = await db
+    .selectDistinct({ threadId })
+    .from(schema.activity)
+    .where(
+      and(
+        eq(schema.activity.documentId, docId),
+        eq(schema.activity.actorId, selfId),
+        inArray(schema.activity.action, ["comment.add", "comment.reply"]),
+        inArray(threadId, threadIds),
+      ),
+    );
+  const joined = new Set(rows.map((r) => r.threadId));
+  for (const e of replies) e.joined = joined.has(e.threadId as string);
+}
+
 function activityToEvent(row: typeof schema.activity.$inferSelect, selfId: string | null): AgentEvent | null {
   const d = (row.detail ?? {}) as Record<string, unknown>;
   const at = row.createdAt.toISOString();
@@ -486,6 +524,7 @@ export async function collectDocumentEvents(docId: string, user: SessionUser & {
     const ev = activityToEvent(row, selfId);
     if (ev) events.push(ev);
   }
+  await markJoinedThreads(docId, selfId, events);
 
   const login = user.login?.toLowerCase();
   const mentions = login
