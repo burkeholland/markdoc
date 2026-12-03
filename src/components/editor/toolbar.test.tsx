@@ -158,6 +158,18 @@ describe("Toolbar fold in a narrow canvas (#2637)", () => {
     expect(t.actions.focus).not.toHaveBeenCalled();
   });
 
+  it("ignores a held Enter that repeats into the menu, but picks on a fresh press", async () => {
+    stubWidth(600);
+    const t = setup({ foldOverflow: true });
+    await userEvent.click(button("More formatting"));
+    const item = await screen.findByRole("menuitemcheckbox", { name: /Strikethrough/ });
+    act(() => item.focus());
+    fireEvent.keyDown(item, { key: "Enter", repeat: true });
+    expect(t.actions.toggleMark).not.toHaveBeenCalled();
+    fireEvent.keyDown(item, { key: "Enter" });
+    expect(t.actions.toggleMark).toHaveBeenCalledExactlyOnceWith("strike");
+  });
+
   it("leaves the full toolbar above 600 px and outside the canvas", () => {
     stubWidth(601);
     setup({ foldOverflow: true });
