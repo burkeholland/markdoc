@@ -741,6 +741,11 @@ async function startSetup(setup, connect) {
           sendJson(res, 400, { error: "The Markdoc address must be an origin such as https://markdoc.app, with no path" });
           return;
         }
+        // Check this before the key is sent: plain http is only allowed for a server on this computer.
+        if (config.origin.startsWith("http:") && !(await resolvesLocally(new URL(config.origin).hostname).catch(() => null))) {
+          sendJson(res, 400, { error: "Use an https:// address for a remote Markdoc server; plain http only works for a server on this computer" });
+          return;
+        }
         try {
           const opened = await connect(config);
           sendJson(res, 200, { url: opened.url });

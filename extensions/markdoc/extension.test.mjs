@@ -706,6 +706,9 @@ test("asks for the address and key in the canvas when they are not set, and keep
     const withPath = await connect({ url: `${origin}/d/doc-1`, token: key });
     assert.equal(withPath.status, 400);
     assert.match((await withPath.json()).error, /with no path/);
+    const remoteHttp = await connect({ url: "http://192.0.2.1", token: key });
+    assert.equal(remoteHttp.status, 400);
+    assert.match((await remoteHttp.json()).error, /Use an https:\/\/ address/, "the key is never sent to a remote plain-http address");
     assert.equal(runtime.instances.size, 0);
 
     const connected = await connect({ url: origin, token: key });
