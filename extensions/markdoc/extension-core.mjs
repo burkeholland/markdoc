@@ -716,14 +716,19 @@ function setupHtml(setup) {
     const link = document.getElementById("link");
     let polling = false;
     const show = (text, error = false) => { status.className = error ? "error" : ""; status.textContent = text; };
+    // Returns true once the result ends the wait (opened the editor or showed an error).
+    function settle(result) {
+      if (typeof result.url === "string") { polling = false; show("Signed in. Opening the document..."); location.replace(result.url); return true; }
+      if (typeof result.error === "string") { polling = false; show(result.error, true); button.disabled = false; return true; }
+      return false;
+    }
     async function poll() {
       if (polling) return;
       polling = true;
       while (polling) {
         await new Promise((resolve) => setTimeout(resolve, 1000));
         const result = await fetch(base + "/status", { cache: "no-store" }).then((r) => r.json()).catch(() => ({}));
-        if (typeof result.url === "string") { show("Signed in. Opening the document..."); location.replace(result.url); return; }
-        if (typeof result.error === "string") { polling = false; show(result.error, true); button.disabled = false; return; }
+        if (settle(result)) return;
       }
     }
     button.addEventListener("click", async () => {
@@ -742,9 +747,11 @@ function setupHtml(setup) {
         button.disabled = false;
       }
     });
-    // A panel that reloads while the browser consent is still open picks the wait back up.
+    // A panel that reloads mid sign-in picks the wait back up, or opens the editor if sign-in just finished.
     fetch(base + "/status", { cache: "no-store" }).then((r) => r.json()).then((result) => {
-      if (result.waiting !== true || polling) return;
+      if (polling) return;
+      if (typeof result.url === "string") { settle(result); return; }
+      if (result.waiting !== true) return;
       button.disabled = true;
       if (typeof result.authorizeUrl === "string") { link.href = result.authorizeUrl; fallback.hidden = false; }
       show("Finish signing in in your browser. This panel opens the document when you are done.");
