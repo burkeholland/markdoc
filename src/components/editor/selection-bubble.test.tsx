@@ -487,6 +487,22 @@ describe("SelectionBubble geometry scheduling", () => {
     expect(screen.getByTestId("selection-bubble")).toBeInTheDocument();
   });
 
+  it("stays hidden while a sheet or overlay panel covers the editor, and returns when it closes", () => {
+    const env = environment({ popover: true });
+    const f = fixture();
+    const rendered = render(<SelectionBubble {...f.props} covered />);
+    env.flush();
+    expect(screen.queryByTestId("selection-bubble")).toBeNull();
+    expect(env.opened.size).toBe(0);
+    rendered.rerender(<SelectionBubble {...f.props} covered={false} />);
+    env.flush();
+    expect(screen.getByTestId("selection-bubble")).toBeInTheDocument();
+    rendered.rerender(<SelectionBubble {...f.props} covered />);
+    expect(screen.queryByTestId("selection-bubble")).toBeNull();
+    env.flush();
+    expect(env.opened.size).toBe(0);
+  });
+
   it("does not invent a transform from fractional zoom dimensions and rounded offset sizes", () => {
     const env = environment();
     const f = fixture();

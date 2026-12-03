@@ -629,3 +629,169 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
     await close(markdoc);
   }
 });
+
+test("asks for the address and key in the canvas when they are not set, and keeps the key out of URLs, pages, and logs", { timeout: 60_000 }, async () => {
+  const key = "mdk_setup-key-not-a-real-secret";
+  let keyDocumentIds = null;
+  const markdoc = createServer((req, res) => {
+    void (async () => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      const json = (value, status = 200) => {
+        res.statusCode = status;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(value));
+      };
+      if (req.headers.authorization === "Bearer mdk_echo-secret") return json({ error: "Bad token mdk_echo-secret" }, 500);
+      if (req.headers.authorization === "Bearer mdk_hang") return;
+      if (req.headers.authorization !== `Bearer ${key}`) return json({ error: "Invalid token" }, 401);
+      if (url.pathname === "/api/documents/doc-2" || url.pathname === "/api/documents/doc-missing") return json({ error: "Document not found" }, 404);
+      if (url.pathname === "/api/me") return json({ user: { login: "burke" }, agent: "Copilot app", agentMention: { slug: "Copilot-app", unique: true }, documentIds: keyDocumentIds });
+      if (url.pathname === "/api/documents/doc-1") return json({ document: { id: "doc-1", title: "Launch plan" } });
+      if (url.pathname === "/api/agent/documents/doc-1/presence") return json({ ok: true });
+      if (url.pathname === "/api/agent/documents/doc-1/events") {
+        await delay(50);
+        return json({ cursor: "c", events: [] });
+      }
+      json({ error: "Not found" }, 404);
+    })();
+  });
+  const origin = await listen(markdoc);
+  const logs = [];
+  let canvasOptions;
+  const start = (environment) => startMarkdocExtension({
+    createCanvas: (options) => {
+      canvasOptions = options;
+      return options;
+    },
+    joinSession: async () => ({ send: async () => "m", on: () => {}, log: async (message) => logs.push(message) }),
+    environment,
+  });
+
+  const sentToRemote = [];
+  await startMarkdocExtension({
+    createCanvas: (options) => {
+      canvasOptions = options;
+      return options;
+    },
+    joinSession: async () => ({ send: async () => "m", on: () => {}, log: async () => {} }),
+    environment: { MARKDOC_URL: "http://192.0.2.1", MARKDOC_TOKEN: key },
+    fetchImpl: async (url) => {
+      sentToRemote.push(String(url));
+      throw new Error("no request should be made");
+    },
+  });
+  await assert.rejects(canvasOptions.open({ instanceId: "remote-http", input: { id: "doc-1" } }), /must resolve to this machine/);
+  assert.deepEqual(sentToRemote, [], "an environment key is never sent to a remote plain-http address");
+
+  const prefilled = await start({ MARKDOC_URL: origin });
+  const prefilledSetup = await canvasOptions.open({ instanceId: "prefill", input: { id: "doc-1" } });
+  assert.match(await (await fetch(prefilledSetup.url)).text(), new RegExp(`value="${origin}"`), "a set MARKDOC_URL fills in the address");
+  await canvasOptions.onClose({ instanceId: "prefill" });
+  await assert.rejects(fetch(prefilledSetup.url), "closing the canvas stops the setup page");
+  assert.equal(prefilled.instances.size, 0);
+
+  const runtime = await start({});
+  try {
+    const setup = await canvasOptions.open({ instanceId: "instance-1", input: { id: "doc-1" } });
+    assert.equal(setup.title, "Connect Markdoc");
+    assert.match(setup.url, /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]{32}$/);
+    assert.equal(runtime.instances.size, 0);
+    const port = new URL(setup.url).port;
+    assert.equal(await requestWithHost(setup.url, `unrelated.invalid:${port}`), 421);
+    const page = await fetch(setup.url);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("content-security-policy"), /form-action 'none'/);
+    assert.match(await page.text(), /<input id="token" name="token" type="password"/);
+    const action = (name) => canvasOptions.actions.find((item) => item.name === name).handler;
+    assert.throws(() => action("get_view_state")({ instanceId: "instance-1", input: {} }), /not connected yet/);
+    await assert.rejects(canvasOptions.open({ instanceId: "instance-2", input: { id: "doc-1" } }), /Only one Markdoc canvas/);
+
+    const setupOrigin = new URL(setup.url).origin;
+    const connect = (body, headers = {}) => fetch(`${setup.url}/connect`, {
+      method: "POST",
+      headers: { Origin: setupOrigin, "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    });
+    assert.equal((await connect({ url: origin, token: key }, { Origin: "http://evil.invalid" })).status, 403);
+    assert.equal((await connect({ url: origin, token: key }, { "Content-Type": "text/plain" })).status, 403);
+    const wrongKey = await connect({ url: origin, token: "mdk_wrong" });
+    assert.equal(wrongKey.status, 400);
+    const wrongKeyBody = await wrongKey.text();
+    assert.match(wrongKeyBody, /did not accept that access key/);
+    assert.doesNotMatch(wrongKeyBody, /mdk_wrong/);
+    const withPath = await connect({ url: `${origin}/d/doc-1`, token: key });
+    assert.equal(withPath.status, 400);
+    assert.match((await withPath.json()).error, /with no path/);
+    const remoteHttp = await connect({ url: "http://192.0.2.1", token: key });
+    assert.equal(remoteHttp.status, 400);
+    assert.match((await remoteHttp.json()).error, /Use an https:\/\/ address/, "the key is never sent to a remote plain-http address");
+    assert.equal(runtime.instances.size, 0);
+
+    const connected = await connect({ url: origin, token: key });
+    assert.equal(connected.status, 200);
+    const connectedText = await connected.text();
+    assert.doesNotMatch(connectedText, new RegExp(key));
+    const { url: shellUrl } = JSON.parse(connectedText);
+    assert.match(shellUrl, /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+$/);
+    assert.equal(runtime.instances.get("instance-1").documentId, "doc-1");
+    assert.doesNotMatch(await (await fetch(shellUrl)).text(), new RegExp(key));
+    const handedOver = await fetch(setup.url, { redirect: "manual" });
+    assert.equal(handedOver.status, 302, "a panel that reloads the setup address lands in the editor");
+    assert.equal(handedOver.headers.get("location"), shellUrl);
+    assert.equal((await connect({ url: origin, token: key })).status, 409);
+    assert.equal(action("get_view_state")({ instanceId: "instance-1", input: {} }).available, false);
+
+    await canvasOptions.onClose({ instanceId: "instance-1" });
+    await assert.rejects(fetch(setup.url), "closing the canvas stops the setup address too");
+    const reopened = await canvasOptions.open({ instanceId: "instance-3", input: { id: "doc-1" } });
+    assert.equal(reopened.title, "Launch plan", "the entered settings last for the rest of the session");
+    await canvasOptions.onClose({ instanceId: "instance-3" });
+
+    await assert.rejects(canvasOptions.open({ instanceId: "instance-7", input: { id: "doc-missing" } }), /failed \(404\)/, "a wrong id is an error, not a bad key");
+    const keptKey = await canvasOptions.open({ instanceId: "instance-8", input: { id: "doc-1" } });
+    assert.equal(keptKey.title, "Launch plan", "an unrestricted key survives a missing document");
+    await canvasOptions.onClose({ instanceId: "instance-8" });
+
+    keyDocumentIds = ["doc-1"];
+    const scoped = await canvasOptions.open({ instanceId: "instance-9", input: { id: "doc-1" } });
+    assert.equal(scoped.title, "Launch plan");
+    await assert.rejects(action("open_document")({ instanceId: "instance-9", input: { id: "doc-2" } }), /limited to other documents\. Close this canvas/);
+    assert.equal(runtime.instances.get("instance-9").documentId, "doc-1", "a failed switch keeps the working editor");
+    await canvasOptions.onClose({ instanceId: "instance-9" });
+
+    const otherDocument = await canvasOptions.open({ instanceId: "instance-4", input: { id: "doc-2" } });
+    assert.equal(otherDocument.title, "Connect Markdoc", "a saved key that cannot open a document brings the form back");
+    const otherPage = await (await fetch(otherDocument.url)).text();
+    assert.match(otherPage, new RegExp(`value="${origin}"`));
+    assert.match(otherPage, /does not open this document/);
+    assert.doesNotMatch(otherPage, new RegExp(key));
+    await canvasOptions.onClose({ instanceId: "instance-4" });
+    const afterReset = await canvasOptions.open({ instanceId: "instance-5", input: { id: "doc-1" } });
+    assert.equal(afterReset.title, "Connect Markdoc", "the rejected key is forgotten");
+    await canvasOptions.onClose({ instanceId: "instance-5" });
+
+    const guarded = await canvasOptions.open({ instanceId: "instance-6", input: { id: "doc-1" } });
+    const connectGuarded = (token) => fetch(`${guarded.url}/connect`, {
+      method: "POST",
+      headers: { Origin: new URL(guarded.url).origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ url: origin, token }),
+    });
+    const echoed = await connectGuarded("mdk_echo-secret");
+    assert.equal(echoed.status, 400);
+    const echoedText = await echoed.text();
+    assert.doesNotMatch(echoedText, /mdk_echo-secret/, "upstream error bodies never reach the form");
+    assert.match(echoedText, /check the address and try again/);
+    const hanging = connectGuarded("mdk_hang").then((response) => response.json(), () => null);
+    await delay(100);
+    const closingAt = Date.now();
+    await canvasOptions.onClose({ instanceId: "instance-6" });
+    assert.ok(Date.now() - closingAt < 2_000, "closing the canvas does not wait for a stuck Connect");
+    const hangResult = await hanging;
+    if (hangResult) assert.match(hangResult.error, /canvas was closed/);
+    assert.equal(runtime.instances.size, 0);
+    assert.equal(logs.some((message) => String(message).includes(key)), false);
+  } finally {
+    for (const instanceId of [...runtime.instances.keys()]) await canvasOptions.onClose({ instanceId });
+    await close(markdoc);
+  }
+});

@@ -40,13 +40,28 @@ test("the loopback canvas spends a token handoff and frames the editor without d
           return () => handlers.delete(name);
         },
       }),
-      environment: { ...process.env, MARKDOC_URL: new URL(owner.page.url()).origin, MARKDOC_TOKEN: token },
+      environment: { ...process.env, MARKDOC_URL: new URL(owner.page.url()).origin, MARKDOC_TOKEN: "" },
     });
     expect(canvas).toBeDefined();
-    const opened = await canvas!.open({ instanceId: "e2e-canvas", input: { id: documentId } });
+    // #2643: with no MARKDOC_TOKEN the canvas opens a local Connect Markdoc form, then moves on to the editor.
+    const setup = await canvas!.open({ instanceId: "e2e-canvas", input: { id: documentId } });
 
     const page = await canvasContext.newPage();
-    await page.goto(opened.url);
+    await page.setViewportSize({ width: 500, height: 800 });
+    await page.goto(setup.url);
+    await expect(page.getByRole("heading", { name: "Connect Markdoc" })).toBeVisible();
+    await expect(page.getByLabel(/Markdoc address/)).toHaveValue(new URL(owner.page.url()).origin);
+    await expect(page.getByLabel(/Access key/)).toBeFocused();
+    await page.getByLabel(/Access key/).fill("mdk_not-a-valid-key");
+    await page.getByRole("button", { name: "Connect" }).click();
+    await expect(page.getByRole("status")).toContainText(/did not accept that access key/);
+    await page.getByLabel(/Access key/).fill(token);
+    await page.screenshot({ path: test.info().outputPath("canvas-setup-500.png") });
+    await page.getByRole("button", { name: "Connect" }).click();
+    await page.waitForURL((url) => url.href !== setup.url);
+    const opened = { url: page.url() };
+    expect(opened.url).not.toContain(token);
+    await page.setViewportSize({ width: 1280, height: 800 });
     await expect(page.locator("iframe")).toBeVisible();
     const editor = page.frameLocator("iframe");
     await expect
@@ -163,6 +178,16 @@ test("the loopback canvas spends a token handoff and frames the editor without d
       const header = await editor.getByTestId("header").evaluate((el) => el.scrollWidth - el.clientWidth);
       expect(header, `header fits at ${width}px`).toBeLessThanOrEqual(1);
       await page.screenshot({ path: test.info().outputPath(`canvas-${width}.png`) });
+
+      // #2644: the floating format bar never sits on top of Comments when it covers the editor (phone sheet, tablet overlay).
+      await editor.locator(".md-rich p", { hasText: "Ship the bridge" }).dblclick({ position: { x: 12, y: 8 } });
+      await expect(editor.getByTestId("selection-bubble")).toBeVisible();
+      await action("show_comments");
+      await expect(editor.getByTestId("comments-panel")).toBeVisible();
+      await expect(editor.getByTestId("selection-bubble")).toBeHidden();
+      await page.screenshot({ path: test.info().outputPath(`canvas-${width}-comments.png`) });
+      await editor.getByTestId("comments-panel").getByRole("button", { name: "Close comments" }).click();
+      await expect(editor.getByTestId("comments-panel")).toHaveCount(0);
     }
     await editor.getByTestId("tb-more").click();
     await expect(editor.getByTestId("tb-more-menu")).toBeVisible();

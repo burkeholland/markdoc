@@ -40,7 +40,10 @@ describe("what the source tree must not contain, for link cards (#2317)", () => 
   it("no page listens to messages: a provider's frame can send them, and nothing hears them", () => {
     // The render worker and the worker pool talk over a thread's port, which no frame can reach.
     const threads = ["server/export/render-markdown.ts", "server/export/render-pool.ts"];
-    expect(withMatch(/addEventListener\(\s*["'`]message["'`]|\.onmessage\s*=|\bonmessage\s*[:=]|onMessage=/).filter((name) => !threads.includes(name))).toEqual([]);
+    // The Copilot canvas bridge hears only its parent window at the handoff origin; a provider's frame is a child.
+    const bridge = "components/editor/embed-bridge.ts";
+    expect(files.find((file) => file.name === bridge)?.text).toMatch(/if \(!isTrustedParentMessage\(event, parentOrigin, parent\)\) return;/);
+    expect(withMatch(/addEventListener\(\s*["'`]message["'`]|\.onmessage\s*=|\bonmessage\s*[:=]|onMessage=/).filter((name) => !threads.includes(name) && name !== bridge)).toEqual([]);
     expect(withMatch(/\.on\(\s*["'`]message["'`]/).filter((name) => !name.startsWith("server/"))).toEqual([]);
   });
 });
