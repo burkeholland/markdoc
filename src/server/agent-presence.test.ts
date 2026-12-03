@@ -294,6 +294,23 @@ describe("agents in the @-mention picker", () => {
     expect(later.agents.map((a) => a.name)).toContain("Scribe");
   });
 
+  it("offers the Copilot app canvas agent only while a canvas has it present, even after it acted here (#2650)", async () => {
+    presence.resetAgentPresence();
+    const t0 = Date.now();
+    await recordActivity(docId, activityActor(agentActor("Copilot app")), "comment.add", {});
+    await recordActivity(docId, activityActor(agentActor("Copilot app 4")), "comment.add", {});
+    const names = async () => ((await (await asHuman(() => GET_COLLABORATORS(req(`/api/documents/${docId}/collaborators`), params(docId)))).json()) as { agents: { name: string }[] }).agents.map((a) => a.name);
+    expect(await names()).not.toContain("Copilot app");
+    expect(await names()).not.toContain("Copilot app 4");
+
+    presence.setAgentPresence(docId, agentActor("Copilot app"), { state: "active" }, t0);
+    expect(await names()).toContain("Copilot app");
+    expect(await names()).not.toContain("Copilot app 4");
+
+    presence.setAgentPresence(docId, agentActor("Copilot app"), { state: "left" }, t0 + 1);
+    expect(await names()).not.toContain("Copilot app");
+  });
+
   it("@owner/Agent by the owner returns every named agent target without badging the owner", async () => {
     const { cursor } = (await (await asAgent(() => GET_EVENTS(req(`/api/agent/documents/${docId}/events`), params(docId)))).json()) as { cursor: string };
     const before = (await (await asHuman(() => GET_NOTIFICATIONS(req(`/api/notifications?unread=1`)))).json()) as { unreadCount: number };

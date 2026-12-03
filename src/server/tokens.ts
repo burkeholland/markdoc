@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, gte, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { customAlphabet } from "nanoid";
 import { getDb, schema, type Db, type Tx } from "@/server/db";
 import type { TokenScope } from "@/server/db/schema";
@@ -281,6 +281,63 @@ export async function replaceApiToken(userId: string, tokenId: string): Promise<
 }
 
 export type McpActivity = "list" | "call";
+
+/**
+ * Issue the Copilot app canvas key (#2650). The person has one canvas agent, so every earlier key whose name passes
+ * `isCanvasAgent` is revoked in the same transaction and the new key takes over the agent's name and mention handle.
+ * Its "others may ask" switch carries over from the newest earlier key. A canvas still holding a revoked key shows
+ * sign-in again.
+ */
+export async function issueCanvasAgentToken(
+  userId: string,
+  name: string,
+  isCanvasAgent: (name: string) => boolean,
+  options: { scope: TokenScope; expiresInDays: number },
+): Promise<CreatedToken> {
+  const db = await getDb();
+  const { token, ...credential } = generateToken();
+  let revokedIds: string[] = [];
+  let created: CreatedToken;
+  try {
+    created = await db.transaction(async (tx) => {
+      await releaseExpiredMentionSlugs(tx, userId);
+      const live = await tx
+        .select({ id: schema.apiTokens.id, name: schema.apiTokens.name, collaboratorsMayAsk: schema.apiTokens.collaboratorsMayAsk, createdAt: schema.apiTokens.createdAt })
+        .from(schema.apiTokens)
+        .where(and(eq(schema.apiTokens.userId, userId), isNull(schema.apiTokens.revokedAt)))
+        .orderBy(desc(schema.apiTokens.createdAt));
+      const earlier = live.filter((row) => isCanvasAgent(row.name));
+      revokedIds = earlier.map((row) => row.id);
+      if (revokedIds.length > 0) {
+        await tx
+          .update(schema.apiTokens)
+          .set({ revokedAt: new Date(), mentionSlug: null })
+          .where(and(eq(schema.apiTokens.userId, userId), inArray(schema.apiTokens.id, revokedIds), isNull(schema.apiTokens.revokedAt)));
+      }
+      const [row] = await tx
+        .insert(schema.apiTokens)
+        .values({
+          ...credential,
+          userId,
+          name,
+          mentionSlug: agentMentionSlug(name).toLowerCase(),
+          scope: options.scope,
+          // Keep the owner's switch from the key that already held this agent's name.
+          collaboratorsMayAsk: (earlier.find((row) => row.name === name) ?? earlier[0])?.collaboratorsMayAsk ?? false,
+          expiresAt: new Date(Date.now() + options.expiresInDays * 86_400_000),
+        })
+        .returning();
+      return { ...createdTokenMetadata(row), token };
+    });
+  } catch (error) {
+    rethrowTokenWriteError(error);
+  }
+  if (revokedIds.length > 0) {
+    const { disconnectCollabToken } = await import("@/server/collab/authorization");
+    for (const id of revokedIds) disconnectCollabToken(id);
+  }
+  return created;
+}
 
 /**
  * Record that an MCP client used this token: `list` for `tools/list` (the client is connected and

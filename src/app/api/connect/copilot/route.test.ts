@@ -11,7 +11,7 @@ vi.mock("@/auth", () => ({ auth: async () => authSession }));
 vi.mock("next/headers", () => ({ headers: async () => requestHeaders }));
 
 const { getDb, schema } = await import("@/server/db");
-const { createApiToken, resolveApiToken } = await import("@/server/tokens");
+const { createApiToken, listApiTokens, resolveApiToken, setCollaboratorsMayAsk } = await import("@/server/tokens");
 const { apiLimiter } = await import("@/server/rate-limit");
 const { pkceChallenge, resetConnectCodes } = await import("@/server/copilot-connect");
 const { POST: AUTHORIZE } = await import("./authorize/route");
@@ -118,7 +118,27 @@ describe("Copilot app sign-in", () => {
     const second = await exchange(await codeFor());
     expect(second.status).toBe(201);
     const secondBody = (await second.json()) as { name: string; scope: string };
-    expect(secondBody.name).toBe("Copilot app 2");
+    expect(secondBody.name).toBe("Copilot app");
     expect(secondBody.scope).toBe("full");
+  });
+
+  it("keeps one Copilot app agent: a new sign-in takes over its name and revokes the earlier keys", async () => {
+    const first = (await (await exchange(await codeFor())).json()) as { token: string };
+    const firstActor = await resolveApiToken(first.token, { recordUse: false });
+    await setCollaboratorsMayAsk(user.id, firstActor!.tokenId!, true);
+    const older = await createApiToken(user.id, "Copilot app 4");
+    const unrelated = await createApiToken(user.id, "Copilot CLI");
+
+    const response = await exchange(await codeFor());
+    expect(response.status).toBe(201);
+    const body = (await response.json()) as { token: string; name: string };
+    expect(body.name).toBe("Copilot app");
+    expect(await resolveApiToken(body.token, { recordUse: false })).not.toBeNull();
+    expect(await resolveApiToken(first.token, { recordUse: false })).toBeNull();
+    expect(await resolveApiToken(older.token, { recordUse: false })).toBeNull();
+    expect(await resolveApiToken(unrelated.token, { recordUse: false })).not.toBeNull();
+
+    const live = await listApiTokens(user.id);
+    expect(live.filter((t) => t.name.startsWith("Copilot app")).map((t) => [t.name, t.collaboratorsMayAsk])).toEqual([["Copilot app", true]]);
   });
 });
