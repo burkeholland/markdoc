@@ -734,6 +734,12 @@ test("asks for the address and key in the canvas when they are not set, and keep
     await canvasOptions.onClose({ instanceId: "instance-8" });
 
     keyDocumentIds = ["doc-1"];
+    const scoped = await canvasOptions.open({ instanceId: "instance-9", input: { id: "doc-1" } });
+    assert.equal(scoped.title, "Launch plan");
+    await assert.rejects(action("open_document")({ instanceId: "instance-9", input: { id: "doc-2" } }), /limited to other documents\. Close this canvas/);
+    assert.equal(runtime.instances.get("instance-9").documentId, "doc-1", "a failed switch keeps the working editor");
+    await canvasOptions.onClose({ instanceId: "instance-9" });
+
     const otherDocument = await canvasOptions.open({ instanceId: "instance-4", input: { id: "doc-2" } });
     assert.equal(otherDocument.title, "Connect Markdoc", "a saved key that cannot open a document brings the form back");
     const otherPage = await (await fetch(otherDocument.url)).text();

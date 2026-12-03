@@ -1053,7 +1053,18 @@ export async function startMarkdocExtension({
   };
 
   const switchDocument = async (entry, documentId) => {
-    const details = await documentDetails(fetchImpl, entry.config, documentId);
+    let details;
+    try {
+      details = await documentDetails(fetchImpl, entry.config, documentId);
+    } catch (error) {
+      // Keep the working editor; tell Copilot how to reach the form for a key that can open this document.
+      if (/^Markdoc \w+ \S+ failed \(404\)/.test(error instanceof Error ? error.message : "") && await keyExcludesDocument(entry.config, documentId)) {
+        throw new Error(entry.config === connectedConfig
+          ? "This Markdoc access key is limited to other documents. Close this canvas and open the document again to connect with a key that can open it."
+          : "MARKDOC_TOKEN is limited to other documents. Use a key that can open this document.");
+      }
+      throw error;
+    }
     if (entry.closed || instances.get(entry.instanceId) !== entry) throw new Error("Canvas closed while switching documents");
     await stopTracking(entry);
     if (entry.closed || instances.get(entry.instanceId) !== entry) throw new Error("Canvas closed while switching documents");
