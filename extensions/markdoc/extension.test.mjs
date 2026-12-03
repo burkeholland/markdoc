@@ -667,6 +667,22 @@ test("asks for the address and key in the canvas when they are not set, and keep
     environment,
   });
 
+  const sentToRemote = [];
+  await startMarkdocExtension({
+    createCanvas: (options) => {
+      canvasOptions = options;
+      return options;
+    },
+    joinSession: async () => ({ send: async () => "m", on: () => {}, log: async () => {} }),
+    environment: { MARKDOC_URL: "http://192.0.2.1", MARKDOC_TOKEN: key },
+    fetchImpl: async (url) => {
+      sentToRemote.push(String(url));
+      throw new Error("no request should be made");
+    },
+  });
+  await assert.rejects(canvasOptions.open({ instanceId: "remote-http", input: { id: "doc-1" } }), /must resolve to this machine/);
+  assert.deepEqual(sentToRemote, [], "an environment key is never sent to a remote plain-http address");
+
   const prefilled = await start({ MARKDOC_URL: origin });
   const prefilledSetup = await canvasOptions.open({ instanceId: "prefill", input: { id: "doc-1" } });
   assert.match(await (await fetch(prefilledSetup.url)).text(), new RegExp(`value="${origin}"`), "a set MARKDOC_URL fills in the address");

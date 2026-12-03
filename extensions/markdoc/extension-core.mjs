@@ -25,6 +25,7 @@ const RETRY_DELAY_MS = 2_000;
 const MAX_SEEN_EVENTS = 2_048;
 // A comment that mentions an agent is followed by its request one round trip later (#1075); wait this long for it.
 const REQUEST_PEEK_WAIT_S = 2;
+const PLAIN_HTTP_REMOTE_ERROR = "A plain-http MARKDOC_URL must resolve to this machine so the embedded session cookie remains same-site; use HTTPS for remote Markdoc servers";
 
 function normalizeOrigin(value) {
   const url = new URL(value);
@@ -783,7 +784,7 @@ async function startShell(entry, fetchImpl) {
   let shellHostname = "127.0.0.1";
   if (markdoc.protocol === "http:") {
     if (!(await resolvesLocally(markdoc.hostname))) {
-      throw new Error("A plain-http MARKDOC_URL must resolve to this machine so the embedded session cookie remains same-site; use HTTPS for remote Markdoc servers");
+      throw new Error(PLAIN_HTTP_REMOTE_ERROR);
     }
     shellHostname = markdoc.hostname;
   }
@@ -1095,8 +1096,6 @@ export async function startMarkdocExtension({
     return entry;
   };
 
-  // `requestFetch` bounds the opening requests (the setup form passes one with a timeout); the shell and polling keep
-  // the long-lived fetch.
   const keyExcludesDocument = async (config, documentId) => {
     try {
       const { documentIds } = await markdocJson(fetchImpl, config, "/api/me");
@@ -1106,7 +1105,12 @@ export async function startMarkdocExtension({
     }
   };
 
+  // `requestFetch` bounds the opening requests (the setup form passes one with a timeout); the shell and polling keep
+  // the long-lived fetch.
   const openDocument = async (instanceId, documentId, config, requestFetch = fetchImpl) => {
+    const markdocUrl = new URL(config.origin);
+    // Refuse before the key is sent anywhere; startShell would reject this address anyway.
+    if (markdocUrl.protocol === "http:" && !(await resolvesLocally(markdocUrl.hostname))) throw new Error(PLAIN_HTTP_REMOTE_ERROR);
     const [details, agent] = await Promise.all([documentDetails(requestFetch, config, documentId), agentDetails(requestFetch, config)]);
     const entry = {
       instanceId,
