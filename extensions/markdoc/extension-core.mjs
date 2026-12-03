@@ -820,7 +820,8 @@ async function startSetup(setup, { exchange, connect, openExternal }) {
         return;
       }
       if (req.method === "GET" && requestUrl.pathname === `${setup.path}/status`) {
-        sendJson(res, 200, setup.shellUrl ? { url: setup.shellUrl } : setup.error ? { error: setup.error } : setup.pending ? { waiting: true, authorizeUrl: setup.pending.authorizeUrl } : { waiting: false });
+        const waitingFor = setup.pending?.authorizeUrl ?? setup.exchanging;
+        sendJson(res, 200, setup.shellUrl ? { url: setup.shellUrl } : setup.error ? { error: setup.error } : waitingFor ? { waiting: true, authorizeUrl: waitingFor } : { waiting: false });
         return;
       }
       if (req.method === "POST" && requestUrl.pathname === `${setup.path}/signin`) {
@@ -832,6 +833,10 @@ async function startSetup(setup, { exchange, connect, openExternal }) {
         }
         if (setup.shellUrl) {
           sendJson(res, 409, { error: "Markdoc is already connected" });
+          return;
+        }
+        if (setup.exchanging) {
+          sendJson(res, 409, { error: "Sign-in is finishing; the document opens in a moment" });
           return;
         }
         if (setup.attempts >= SETUP_MAX_ATTEMPTS) {
@@ -870,6 +875,8 @@ async function startSetup(setup, { exchange, connect, openExternal }) {
           sendHtml(res, 200, callbackHtml(false, "You canceled the connection."));
           return;
         }
+        // A panel reloaded while the code is redeemed must keep waiting rather than offer sign-in again.
+        setup.exchanging = pending.authorizeUrl;
         try {
           const token = await exchange(requestUrl.searchParams.get("code") ?? "", pending.verifier);
           await connect({ origin: setup.origin, token });
@@ -877,6 +884,8 @@ async function startSetup(setup, { exchange, connect, openExternal }) {
         } catch (error) {
           setup.error = typeof error?.publicMessage === "string" ? error.publicMessage : SETUP_FALLBACK_ERROR;
           sendHtml(res, 400, callbackHtml(false, setup.error));
+        } finally {
+          setup.exchanging = null;
         }
         return;
       }
@@ -1349,6 +1358,7 @@ export async function startMarkdocExtension({
       server: null,
       attempts: 0,
       pending: null,
+      exchanging: null,
       error: "",
       abort: new AbortController(),
       closed: false,

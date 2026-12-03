@@ -679,6 +679,7 @@ test("signs in through the browser when no key is set, and keeps the key out of 
   const tokenRequests = [];
   let revoked = false;
   let hangExchange = false;
+  let exchangeGate = null;
   const markdoc = createServer((req, res) => {
     void (async () => {
       const url = new URL(req.url, "http://127.0.0.1");
@@ -693,6 +694,7 @@ test("signs in through the browser when no key is set, and keeps the key out of 
         const body = JSON.parse(raw);
         tokenRequests.push({ body, authorization: req.headers.authorization });
         if (hangExchange) return;
+        await exchangeGate;
         const issued = codes.get(body.code);
         codes.delete(body.code);
         const challenge = createHash("sha256").update(String(body.code_verifier)).digest("base64url");
@@ -805,7 +807,15 @@ test("signs in through the browser when no key is set, and keeps the key out of 
 
     assert.equal((await signIn()).status, 200);
     const approved = opened.at(-1);
-    const callback = await fetch(approve(approved));
+    let releaseExchange;
+    exchangeGate = new Promise((resolve) => (releaseExchange = resolve));
+    const callbackPending = fetch(approve(approved));
+    while (tokenRequests.length === 0) await delay(10);
+    assert.deepEqual(await status(), { waiting: true, authorizeUrl: approved.href }, "a panel reloaded during the code exchange keeps waiting");
+    assert.equal((await signIn()).status, 409, "sign-in cannot restart while the code is being redeemed");
+    releaseExchange();
+    exchangeGate = null;
+    const callback = await callbackPending;
     assert.equal(callback.status, 200);
     const callbackText = await callback.text();
     assert.match(callbackText, /Markdoc is connected/);
