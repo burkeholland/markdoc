@@ -1539,11 +1539,18 @@ export async function startMarkdocExtension({
   });
 
   const toolFailure = (message) => ({ textResultForLlm: message, resultType: "failure", error: message });
+  const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
   // Acts only on a document a canvas has open, with that canvas's key; the key never leaves this process otherwise.
   const callCanvasTool = async (spec, args) => {
     const documentId = String(args?.[spec.documentField] ?? "").trim();
+    // Both IDs become URL path segments on the server, so anything but a plain ID could reach another document.
+    for (const field of [spec.documentField, "requestId"]) {
+      const value = field === spec.documentField ? documentId : args?.[field];
+      if (value !== undefined && !SAFE_ID.test(String(value))) return toolFailure(`${field} must be a Markdoc ID (letters, digits, - and _).`);
+    }
     const entry = [...instances.values()].find((candidate) => !candidate.closed && candidate.documentId === documentId);
     if (!entry) return toolFailure(`Document ${documentId || "(none)"} is not open in the Markdoc canvas; ${canvasToolName(spec.name)} acts only on the document the canvas shows.`);
+    const forwarded = { ...(args ?? {}), [spec.documentField]: documentId };
     let response;
     try {
       response = await fetchImpl(`${entry.config.origin}/api/mcp`, {
@@ -1553,7 +1560,7 @@ export async function startMarkdocExtension({
           Accept: "application/json, text/event-stream",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: spec.name, arguments: args ?? {} } }),
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: spec.name, arguments: forwarded } }),
       });
     } catch (error) {
       return toolFailure(`Markdoc ${spec.name} could not reach ${entry.config.origin}: ${error instanceof Error ? error.message : String(error)}`);

@@ -240,6 +240,9 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
     assert.equal(elsewhere.resultType, "failure");
     assert.match(elsewhere.textResultForLlm, /not open in the Markdoc canvas/);
     assert.equal(mcpCalls.length, 1, "a document the canvas does not show never reaches Markdoc");
+    const traversal = await claim.handler({ documentId: "doc-1", requestId: "../../doc-2/requests/req-7" });
+    assert.equal(traversal.resultType, "failure");
+    assert.equal(mcpCalls.length, 1, "a request ID that could leave the open document never reaches Markdoc");
     assert.doesNotMatch(opened.url, /test-token/);
     const shellAddress = runtime.instances.get("instance-1").server.address();
     assert(shellAddress && typeof shellAddress !== "string");
