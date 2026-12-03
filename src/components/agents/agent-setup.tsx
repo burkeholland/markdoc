@@ -184,14 +184,6 @@ export function AgentSetup({ origin, tokens, reload, doc, onKeyCreated, headingL
                 <CopyBlock value={setup.authorization} label="Copy Authorization header" testId="agent-setup-header" />
               </div>
             </details>
-            <details className="text-sm" data-testid="agent-setup-canvas">
-              <summary className="w-fit cursor-pointer select-none py-1 text-xs font-medium text-ink-2 hover:text-ink">Using the Markdoc canvas in the GitHub Copilot app?</summary>
-              <div className="mt-2 flex flex-col gap-2">
-                <p className="text-xs text-ink-3">When the canvas shows its Connect Markdoc form, paste these two values.</p>
-                <CopyBlock value={origin} label="Copy MARKDOC_URL" testId="agent-setup-canvas-url" />
-                <CopyBlock value={created.key} label="Copy MARKDOC_TOKEN" testId="agent-setup-canvas-token" />
-              </div>
-            </details>
             <p className="flex items-start gap-1.5 text-xs text-ink-2">
               <TriangleAlert size={14} className="mt-px shrink-0 text-warning" aria-hidden="true" />
               This contains your key. It is shown only once, so copy it before you close this.

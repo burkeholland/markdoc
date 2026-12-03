@@ -105,6 +105,15 @@ describe("createClient errors", () => {
     const err = (await client.get("/api/nope").catch((e: Error) => e)) as Error;
     expect(err.message).toContain("GET /api/nope failed (404): <!DOCTYPE html>");
   });
+
+  it("refuses an ID that would leave its document through a dot segment or encoded separator", async () => {
+    let calls = 0;
+    const counting = createClient({ baseUrl: "http://markdoc.test", token: "mdk_test", fetch: async (...args) => (calls++, fakeFetch(...args)) });
+    for (const path of ["/api/documents/doc-1/requests/../../doc-2/requests/r/claim", "/api/documents/doc-1/requests/%2e%2e/x", "/api/documents/doc-1/requests/..%2Fdoc-2/claim"]) {
+      await expect(counting.post(path)).rejects.toThrow(/path separator or dot segment/);
+    }
+    expect(calls).toBe(0);
+  });
 });
 
 describe("tools over a real MCP client", () => {

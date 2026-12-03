@@ -1,18 +1,84 @@
-import { randomBytes } from "node:crypto";
+import { spawn } from "node:child_process";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
 
 const PUSH_EVENT_TYPES = new Set(["request.created", "mention", "comment.added", "review.created"]);
-const MARKDOC_EVENT_TOOLS = [
-  "markdoc_claim_request",
-  "markdoc_read_document",
-  "markdoc_comments",
-  "markdoc_suggest",
-  "markdoc_comment",
-  "markdoc_replace_content",
-  "markdoc_complete_request",
+const ID = { type: "string", minLength: 1 };
+const IF_HASH = { type: "string", description: "The contentHash from markdoc_canvas_read_document. When the document changed since, the call fails instead of writing; re-read and retry." };
+const objectSchema = (properties, required) => ({ type: "object", properties, required, additionalProperties: false });
+/**
+ * The Markdoc tools an event turn uses, offered by this extension. Each forwards to the server's MCP tool of the same
+ * Markdoc name with the canvas's own key, so the agent that claims and completes a request is the agent the canvas
+ * watches as, whatever other Markdoc key the session's MCP server uses. Schemas mirror mcp/tools.mjs (a test checks).
+ */
+export const CANVAS_TOOL_SPECS = [
+  {
+    name: "markdoc_claim_request",
+    documentField: "documentId",
+    description: "Claim an open Markdoc request so the person sees you are working on it.",
+    parameters: objectSchema({ documentId: ID, requestId: ID }, ["documentId", "requestId"]),
+  },
+  {
+    name: "markdoc_read_document",
+    documentField: "id",
+    description: "Read the document's current Markdown. The header line carries its contentHash for ifContentHash.",
+    parameters: objectSchema({ id: ID, clean: { type: "boolean", description: "Exclude text that is still a pending suggestion" } }, ["id"]),
+  },
+  {
+    name: "markdoc_comments",
+    documentField: "id",
+    description: "Read the document's comment threads with the text each one is anchored to.",
+    parameters: objectSchema({ id: ID }, ["id"]),
+  },
+  {
+    name: "markdoc_suggest",
+    documentField: "id",
+    description: "Propose tracked changes the person accepts or rejects. Pass either the full revised `content` or a list of `edits` (find → replace; each find must match exactly once unless `all`).",
+    parameters: objectSchema({
+      id: ID,
+      content: { type: "string", maxLength: 2_000_000 },
+      edits: {
+        type: "array",
+        minItems: 1,
+        maxItems: 200,
+        items: objectSchema({ find: { type: "string", minLength: 1 }, replace: { type: "string" }, all: { type: "boolean" } }, ["find", "replace"]),
+      },
+      requestId: { type: "string" },
+      ifContentHash: IF_HASH,
+    }, ["id"]),
+  },
+  {
+    name: "markdoc_comment",
+    documentField: "id",
+    description: "Add a comment anchored to an exact quote, reply to a thread (threadId), resolve or reopen it, or toggle a reaction. A ```suggestion fenced block in the body proposes a rewrite of the quoted text.",
+    parameters: objectSchema({
+      id: ID,
+      action: { type: "string", enum: ["add", "reply", "resolve", "reopen", "react"], default: "add" },
+      quote: { type: "string", minLength: 1, maxLength: 2_000 },
+      threadId: { type: "string" },
+      replyId: { type: "string" },
+      body: { type: "string", minLength: 1, maxLength: 5_000 },
+      emoji: { type: "string", minLength: 1, maxLength: 16 },
+      requestId: { type: "string" },
+    }, ["id"]),
+  },
+  {
+    name: "markdoc_replace_content",
+    documentField: "id",
+    description: "Replace the whole document with new Markdown. Only when the person asked for an in-place rewrite; pass ifContentHash.",
+    parameters: objectSchema({ id: ID, content: { type: "string" }, message: { type: "string" }, ifContentHash: IF_HASH }, ["id", "content"]),
+  },
+  {
+    name: "markdoc_complete_request",
+    documentField: "documentId",
+    description: "Mark a claimed request done once your suggestions or comments are in; `summary` is one sentence for the person.",
+    parameters: objectSchema({ documentId: ID, requestId: ID, summary: { type: "string", maxLength: 2_000 } }, ["documentId", "requestId"]),
+  },
 ];
+export const canvasToolName = (markdocName) => markdocName.replace(/^markdoc_/, "markdoc_canvas_");
+const MARKDOC_EVENT_TOOLS = CANVAS_TOOL_SPECS.map((spec) => canvasToolName(spec.name));
 // Session plumbing a Markdoc turn still needs: loading deferred Markdoc tools, intent updates, and ending the turn.
 const MARKDOC_TURN_SUPPORT_TOOLS = new Set(["tool_search_tool", "report_intent", "task_complete"]);
 const MAX_PENDING_TURN_MARKERS = 64;
@@ -35,21 +101,19 @@ function normalizeOrigin(value) {
   return url.origin;
 }
 
-// Both values come from the environment, or from the in-canvas setup form when either is missing.
-function configFrom(environment) {
+export const DEFAULT_MARKDOC_ORIGIN = "https://markdoc.app";
+
+/** markdoc.app unless MARKDOC_URL names another server (self-hosting and local development). */
+function markdocOrigin(environment) {
   const rawUrl = environment.MARKDOC_URL?.trim();
-  const token = environment.MARKDOC_TOKEN?.trim();
-  if (!rawUrl || !token) return null;
-  return { origin: normalizeOrigin(rawUrl), token };
+  return rawUrl ? normalizeOrigin(rawUrl) : DEFAULT_MARKDOC_ORIGIN;
 }
 
-function prefilledOrigin(environment) {
-  try {
-    const rawUrl = environment.MARKDOC_URL?.trim();
-    return rawUrl ? normalizeOrigin(rawUrl) : "";
-  } catch {
-    return "";
-  }
+// MARKDOC_TOKEN is an advanced override; without it the canvas asks the person to sign in.
+function configFrom(environment) {
+  const token = environment.MARKDOC_TOKEN?.trim();
+  if (!token) return null;
+  return { origin: markdocOrigin(environment), token };
 }
 
 async function readError(response) {
@@ -59,7 +123,7 @@ async function readError(response) {
 
 async function markdocJson(fetchImpl, config, path, init = {}) {
   const headers = new Headers(init.headers);
-  headers.set("Authorization", `Bearer ${config.token}`);
+  if (config.token) headers.set("Authorization", `Bearer ${config.token}`);
   headers.set("Accept", "application/json");
   if (init.body !== undefined) headers.set("Content-Type", "application/json");
   const response = await fetchImpl(`${config.origin}${path}`, { ...init, headers });
@@ -181,8 +245,8 @@ function quoteFor(event) {
 }
 
 /**
- * Whether a tool may run during a turn this extension started from a Markdoc event. MCP tools reach the hook with a
- * server prefix (`Markdoc-markdoc_comment`), so the Markdoc names also match as a suffix after a separator.
+ * Whether a tool may run during a turn this extension started from a Markdoc event: the markdoc_canvas_ tools this
+ * extension offers, matched bare or after a host prefix separator.
  */
 export function markdocTurnAllowsTool(name) {
   const tool = String(name ?? "");
@@ -301,7 +365,7 @@ export function instructionForEvent(event, title) {
       `instruction: ${clip(event.instruction, 2_000) || "(none)"}`,
       `quote: ${quote}`,
       `documentTitle: ${title}`,
-      "Use markdoc_claim_request first, then markdoc_read_document. Do the requested work with markdoc_suggest, markdoc_comment (action reply into threadId), or markdoc_replace_content as appropriate, passing requestId, and finish with markdoc_complete_request. If you already answered in that thread, do not repeat the work: claim and complete with a one-line summary.",
+      "Use markdoc_canvas_claim_request first, then markdoc_canvas_read_document. Do the requested work with markdoc_canvas_suggest, markdoc_canvas_comment (action reply into threadId), or markdoc_canvas_replace_content as appropriate, passing requestId, and finish with markdoc_canvas_complete_request. If you already answered in that thread, do not repeat the work: claim and complete with a one-line summary.",
     ].join("\n");
   }
   if (event.type === "mention") {
@@ -315,7 +379,7 @@ export function instructionForEvent(event, title) {
       ...(event.threadId ? [`threadId: ${event.threadId}`] : []),
       `quote: ${quote}`,
       `documentTitle: ${title}`,
-      "Use markdoc_comments to read the thread, then markdoc_comment to reply. Use markdoc_read_document and markdoc_suggest if the person asked for a document change. If a request for this thread arrives afterwards, claim it and complete it rather than answering twice.",
+      "Use markdoc_canvas_comments to read the thread, then markdoc_canvas_comment to reply. Use markdoc_canvas_read_document and markdoc_canvas_suggest if the person asked for a document change. If a request for this thread arrives afterwards, claim it and complete it rather than answering twice.",
     ].join("\n");
   }
   if (event.type === "review.created") {
@@ -328,7 +392,7 @@ export function instructionForEvent(event, title) {
       `verdict: ${clip(event.verdict, 40) || "comment"}`,
       `quote: ${quoteFor({ ...event, quote: event.summary }) || "(none)"}`,
       `documentTitle: ${title}`,
-      "Use markdoc_comments and markdoc_read_document to inspect the review, then answer with markdoc_comment or propose changes with markdoc_suggest.",
+      "Use markdoc_canvas_comments and markdoc_canvas_read_document to inspect the review, then answer with markdoc_canvas_comment or propose changes with markdoc_canvas_suggest.",
     ].join("\n");
   }
   return [
@@ -340,7 +404,7 @@ export function instructionForEvent(event, title) {
     `quote: ${quote}`,
     `comment: ${clip(event.body, 2_000) || "(none)"}`,
     `documentTitle: ${title}`,
-    "Use markdoc_comments to read the thread, then markdoc_comment to reply. Use markdoc_read_document and markdoc_suggest if the comment asks for a document change.",
+    "Use markdoc_canvas_comments to read the thread, then markdoc_canvas_comment to reply. Use markdoc_canvas_read_document and markdoc_canvas_suggest if the comment asks for a document change.",
   ].join("\n");
 }
 
@@ -443,6 +507,10 @@ function shellHtml(entry) {
         const response = await fetch(base + "/state", { cache: "no-store" });
         if (!response.ok) return;
         const state = await response.json();
+        if (typeof state.signIn === "string" && state.signIn.startsWith("http://127.0.0.1:")) {
+          location.replace(state.signIn);
+          return;
+        }
         if (Number.isFinite(state.sessionRefreshAt)) sessionRefreshAt = Math.max(sessionRefreshAt, state.sessionRefreshAt);
         if (state.revision !== revision) {
           revision = state.revision;
@@ -571,28 +639,26 @@ function settleCanvasCommand(entry, result) {
   pending.reject(new Error(clip(result.error, 300) || "The Markdoc editor could not complete the command"));
 }
 
-const SETUP_MAX_BODY = 8_192;
 const SETUP_MAX_ATTEMPTS = 20;
 const SETUP_CONNECT_TIMEOUT_MS = 15_000;
-const SETUP_STATUS = "Waiting for the Markdoc address and access key";
-const NOT_CONNECTED = "Markdoc is not connected yet; finish the Connect Markdoc form in the canvas panel";
-const SETUP_FALLBACK_ERROR = "Could not connect to Markdoc; check the address and try again";
+const SETUP_STATUS = "Waiting for you to sign in to Markdoc";
+const SETUP_TITLE = "Sign in to Markdoc";
+const NOT_CONNECTED = "Markdoc is not connected yet; choose Sign in to Markdoc in the canvas panel";
+const SETUP_FALLBACK_ERROR = "Could not connect to Markdoc; try signing in again";
 
 /**
- * Maps a connection failure to a fixed message for the setup form. Raw messages can carry upstream response bodies,
- * which might echo the key, so only these strings ever reach the page.
+ * Maps a connection failure to a fixed message for the sign-in page. Raw messages can carry upstream response bodies,
+ * so only these strings ever reach the page.
  */
 function setupErrorMessage(error, { closed }) {
   if (closed) return "The canvas was closed; open it again";
-  if (error?.name === "TimeoutError") return "Markdoc did not answer in time; check the address and try again";
+  if (error?.name === "TimeoutError") return "Markdoc did not answer in time; try signing in again";
   const message = error instanceof Error ? error.message : "";
-  if (/^Markdoc \w+ \S+ failed \((401|403)\)/.test(message)) {
-    return "Markdoc did not accept that access key for this document; check that you copied all of it and that it has not expired or been revoked";
-  }
-  // A key limited to other documents gets 404 here, as if the document did not exist.
-  if (/^Markdoc \w+ \S+ failed \(404\)/.test(message)) return "Markdoc could not open this document with that key; check the address and that the key is for this document";
-  if (/^MARKDOC_TOKEN (must be an API token|needs a unique @mention name)/.test(message)) return message;
-  if (error?.name === "TypeError") return "Could not reach Markdoc at that address";
+  if (/^Markdoc POST \/api\/connect\/copilot\/token failed \(400\)/.test(message)) return "That sign-in expired or was already used; sign in again";
+  if (/^Markdoc \w+ \S+ failed \((401|403)\)/.test(message)) return "Markdoc did not accept the sign-in; sign in again";
+  if (/^Markdoc \w+ \S+ failed \(404\)/.test(message)) return "Markdoc could not find this document, or your account cannot open it";
+  if (/^MARKDOC_TOKEN needs a unique @mention name/.test(message)) return "Another agent already uses the name Copilot app; rename it in Markdoc Settings and sign in again";
+  if (error?.name === "TypeError") return "Could not reach Markdoc";
   return SETUP_FALLBACK_ERROR;
 }
 
@@ -600,15 +666,7 @@ function htmlText(value) {
   return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 }
 
-function setupHtml(setup) {
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="referrer" content="no-referrer">
-  <title>Connect Markdoc</title>
-  <style>
+const SETUP_STYLE = `
     :root{color-scheme:light dark;--ink:#1f2328;--ink2:#59636e;--line:#d1d9e0;--bg:#fff;--accent:#0f766e;--on-accent:#fff;--bad:#b42318}
     @media (prefers-color-scheme:dark){:root{--ink:#f0f6fc;--ink2:#9198a1;--line:#3d444d;--bg:#0d1117;--accent:#2dd4bf;--on-accent:#04201d;--bad:#ff7b72}}
     *{box-sizing:border-box}
@@ -616,76 +674,132 @@ function setupHtml(setup) {
     main{max-width:440px;margin:0 auto}
     h1{font-size:18px;margin:0 0 4px}
     p{margin:0 0 16px;color:var(--ink2)}
-    ol{margin:0 0 20px;padding-left:20px;color:var(--ink2)}
-    label{display:block;font-weight:600;margin:0 0 4px}
-    input{width:100%;padding:8px 10px;margin:0 0 14px;border:1px solid var(--line);border-radius:6px;font:inherit;color:inherit;background:transparent}
-    input:focus{outline:2px solid var(--accent);outline-offset:-1px}
+    a{color:var(--accent)}
     button{width:100%;padding:9px 12px;border:0;border-radius:6px;font:inherit;font-weight:600;color:var(--on-accent);background:var(--accent);cursor:pointer}
     button:disabled{opacity:.6;cursor:default}
     #status{min-height:21px;margin:12px 0 0}
     #status.error{color:var(--bad)}
-    small{display:block;margin-top:16px;color:var(--ink2)}
+    small{display:block;margin-top:16px;color:var(--ink2)}`;
+
+function pageHtml(title, body, script = "") {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>${htmlText(title)}</title>
+  <style>${SETUP_STYLE}
   </style>
 </head>
 <body>
   <main>
-    <h1>Connect Markdoc</h1>
-    <p>${htmlText(setup.notice || "Copilot needs your Markdoc address and an access key to open this document.")}</p>
-    <ol>
-      <li>Open the document in Markdoc in your browser.</li>
-      <li>Choose <b>Connect an AI agent</b> (in Share, the people menu, or <b>/agent</b>), then <b>Create access key</b>.</li>
-      <li>Under <b>Using the Markdoc canvas in the GitHub Copilot app?</b>, copy the two values into this form.</li>
-    </ol>
-    <form id="setup" novalidate>
-      <label for="url">Markdoc address (MARKDOC_URL)</label>
-      <input id="url" name="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://markdoc.app" value="${htmlText(setup.prefill)}" required>
-      <label for="token">Access key (MARKDOC_TOKEN)</label>
-      <input id="token" name="token" type="password" autocomplete="off" spellcheck="false" required>
-      <button id="connect" type="submit">Connect</button>
-      <p id="status" role="status" aria-live="polite"></p>
-    </form>
-    <small>The key stays in memory for this Copilot session only. It is not saved to disk, shown in the chat, or put in a URL. To skip this form, set MARKDOC_URL and MARKDOC_TOKEN in the environment that starts the Copilot app.</small>
-  </main>
-  <script nonce="${setup.scriptNonce}">
-    const form = document.getElementById("setup");
-    const status = document.getElementById("status");
-    const button = document.getElementById("connect");
-    const token = document.getElementById("token");
-    (form.elements.url.value ? token : form.elements.url).focus();
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      button.disabled = true;
-      status.className = "";
-      status.textContent = "Connecting...";
-      try {
-        const response = await fetch(${JSON.stringify(setup.path)} + "/connect", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: form.elements.url.value, token: token.value }),
-          cache: "no-store",
-        });
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok || typeof result.url !== "string") throw new Error(result.error || "Could not connect to Markdoc");
-        token.value = "";
-        status.textContent = "Connected. Opening the document...";
-        location.replace(result.url);
-      } catch (error) {
-        status.className = "error";
-        status.textContent = error instanceof Error ? error.message : String(error);
-        button.disabled = false;
-      }
-    });
-  </script>
+${body}
+  </main>${script}
 </body>
 </html>`;
 }
 
+function setupHtml(setup) {
+  const host = new URL(setup.origin).host;
+  return pageHtml(SETUP_TITLE, `    <h1>Sign in to Markdoc</h1>
+    <p>${htmlText(setup.notice || "Sign in to open this document here and let Copilot work in it with you.")}</p>
+    <button id="signin" type="button">Sign in to Markdoc</button>
+    <p id="status" role="status" aria-live="polite"></p>
+    <p id="fallback" hidden>If no browser window opened, <a id="link" href="#" target="_blank" rel="noopener noreferrer">open the sign-in page</a>.</p>
+    <small>Your browser opens ${htmlText(host)}. If you are already signed in there, you only approve the connection. Copilot gets a key that lasts one day, kept in memory only; you can revoke it in Markdoc Settings.</small>`, `
+  <script nonce="${setup.scriptNonce}">
+    const base = ${JSON.stringify(setup.path)};
+    const button = document.getElementById("signin");
+    const status = document.getElementById("status");
+    const fallback = document.getElementById("fallback");
+    const link = document.getElementById("link");
+    let polling = false;
+    const show = (text, error = false) => { status.className = error ? "error" : ""; status.textContent = text; };
+    // Returns true once the result ends the wait (opened the editor or showed an error).
+    function settle(result) {
+      if (typeof result.url === "string") { polling = false; show("Signed in. Opening the document..."); location.replace(result.url); return true; }
+      if (typeof result.error === "string") { polling = false; show(result.error, true); button.disabled = false; return true; }
+      return false;
+    }
+    async function poll() {
+      if (polling) return;
+      polling = true;
+      while (polling) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const result = await fetch(base + "/status", { cache: "no-store" }).then((r) => r.json()).catch(() => ({}));
+        if (settle(result)) return;
+      }
+    }
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      show("Opening your browser...");
+      try {
+        const response = await fetch(base + "/signin", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", cache: "no-store" });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok || typeof result.authorizeUrl !== "string") throw new Error(result.error || "Could not start sign-in");
+        link.href = result.authorizeUrl;
+        fallback.hidden = false;
+        show("Finish signing in in your browser. This panel opens the document when you are done.");
+        void poll();
+      } catch (error) {
+        show(error instanceof Error ? error.message : String(error), true);
+        button.disabled = false;
+      }
+    });
+    // A panel that reloads mid sign-in picks the wait back up, or opens the editor if sign-in just finished.
+    fetch(base + "/status", { cache: "no-store" }).then((r) => r.json()).then((result) => {
+      if (polling) return;
+      if (typeof result.url === "string") { settle(result); return; }
+      if (result.waiting !== true) return;
+      button.disabled = true;
+      if (typeof result.authorizeUrl === "string") { link.href = result.authorizeUrl; fallback.hidden = false; }
+      show("Finish signing in in your browser. This panel opens the document when you are done.");
+      void poll();
+    }).catch(() => {});
+  </script>`);
+}
+
+function callbackHtml(ok, message) {
+  return pageHtml(ok ? "Markdoc connected" : "Markdoc sign-in", `    <h1>${ok ? "Markdoc is connected" : "Sign-in did not finish"}</h1>
+    <p${ok ? "" : ' style="color:var(--bad)"'}>${htmlText(message)}</p>
+    <p>You can close this tab and return to the GitHub Copilot app.</p>`);
+}
+
+function openExternalDefault(url) {
+  const [command, args] = process.platform === "win32"
+    ? ["rundll32", ["url.dll,FileProtocolHandler", url]]
+    : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true });
+    child.once("error", reject);
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
+
+function sameSecret(a, b) {
+  const left = Buffer.from(String(a));
+  const right = Buffer.from(String(b));
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
 /**
- * Serves the first-run form when MARKDOC_URL or MARKDOC_TOKEN is not set. The Copilot app only passes through variables
- * that already exist, and an elicitation answer is recorded in the session history, so the key is typed into this
- * local page instead: it travels once from the page to this process over loopback and is kept in memory only.
+ * Serves the sign-in page when no Markdoc key is configured. Sign-in follows the native-app pattern (RFC 8252 with
+ * PKCE): the person's browser opens Markdoc's consent page, Markdoc redirects back to this loopback server with a
+ * one-time code, and only this process holds the verifier that turns the code into a key. The key stays in memory.
  */
-async function startSetup(setup, connect) {
+async function startSetup(setup, { exchange, connect, openExternal }) {
+  const sendHtml = (res, status, html) => {
+    res.statusCode = status;
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
+    res.end(html);
+  };
   const server = createServer((req, res) => {
     void (async () => {
       if (!setup.url || String(req.headers.host ?? "").toLowerCase() !== new URL(setup.url).host.toLowerCase()) {
@@ -712,7 +826,12 @@ async function startSetup(setup, connect) {
         res.end(setupHtml(setup));
         return;
       }
-      if (req.method === "POST" && requestUrl.pathname === `${setup.path}/connect`) {
+      if (req.method === "GET" && requestUrl.pathname === `${setup.path}/status`) {
+        const waitingFor = setup.pending?.authorizeUrl ?? setup.exchanging;
+        sendJson(res, 200, setup.shellUrl ? { url: setup.shellUrl } : setup.error ? { error: setup.error } : waitingFor ? { waiting: true, authorizeUrl: waitingFor } : { waiting: false });
+        return;
+      }
+      if (req.method === "POST" && requestUrl.pathname === `${setup.path}/signin`) {
         const origin = String(req.headers.origin ?? "");
         const type = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
         if (origin !== new URL(setup.url).origin || type !== "application/json") {
@@ -723,35 +842,57 @@ async function startSetup(setup, connect) {
           sendJson(res, 409, { error: "Markdoc is already connected" });
           return;
         }
+        if (setup.exchanging) {
+          sendJson(res, 409, { error: "Sign-in is finishing; the document opens in a moment" });
+          return;
+        }
         if (setup.attempts >= SETUP_MAX_ATTEMPTS) {
           sendJson(res, 429, { error: "Too many attempts; close the canvas and open it again" });
           return;
         }
         setup.attempts += 1;
-        const body = await readJsonBody(req, SETUP_MAX_BODY);
-        const rawUrl = typeof body?.url === "string" ? body.url.trim() : "";
-        const token = typeof body?.token === "string" ? body.token.trim() : "";
-        if (!rawUrl || !token) {
-          sendJson(res, 400, { error: "Enter both the Markdoc address and the access key" });
+        // A new attempt replaces the old one, so a code from an abandoned browser tab no longer matches.
+        const verifier = randomBytes(32).toString("base64url");
+        setup.pending = { state: randomBytes(24).toString("base64url"), verifier };
+        setup.error = "";
+        const authorize = new URL("/connect/copilot", setup.origin);
+        authorize.searchParams.set("redirect_uri", setup.redirectUri);
+        authorize.searchParams.set("state", setup.pending.state);
+        authorize.searchParams.set("code_challenge", createHash("sha256").update(verifier).digest("base64url"));
+        authorize.searchParams.set("code_challenge_method", "S256");
+        setup.pending.authorizeUrl = authorize.href;
+        const opened = await Promise.resolve(openExternal(authorize.href)).then(() => true, () => false);
+        sendJson(res, 200, { authorizeUrl: authorize.href, opened });
+        return;
+      }
+      if (req.method === "GET" && requestUrl.pathname === `${setup.path}/callback`) {
+        const pending = setup.pending;
+        const state = requestUrl.searchParams.get("state") ?? "";
+        if (setup.shellUrl) {
+          sendHtml(res, 200, callbackHtml(true, "Markdoc is already open in the Copilot app."));
           return;
         }
-        let config;
+        if (!pending || !sameSecret(state, pending.state)) {
+          sendHtml(res, 400, callbackHtml(false, "This sign-in is out of date. Choose Sign in to Markdoc in the Copilot app again."));
+          return;
+        }
+        setup.pending = null;
+        if (requestUrl.searchParams.get("error")) {
+          setup.error = "Sign-in was canceled. Choose Sign in to Markdoc to try again.";
+          sendHtml(res, 200, callbackHtml(false, "You canceled the connection."));
+          return;
+        }
+        // A panel reloaded while the code is redeemed must keep waiting rather than offer sign-in again.
+        setup.exchanging = pending.authorizeUrl;
         try {
-          config = { origin: normalizeOrigin(rawUrl), token };
-        } catch {
-          sendJson(res, 400, { error: "The Markdoc address must be an origin such as https://markdoc.app, with no path" });
-          return;
-        }
-        // Check this before the key is sent: plain http is only allowed for a server on this computer.
-        if (config.origin.startsWith("http:") && !(await resolvesLocally(new URL(config.origin).hostname).catch(() => null))) {
-          sendJson(res, 400, { error: "Use an https:// address for a remote Markdoc server; plain http only works for a server on this computer" });
-          return;
-        }
-        try {
-          const opened = await connect(config);
-          sendJson(res, 200, { url: opened.url });
+          const token = await exchange(requestUrl.searchParams.get("code") ?? "", pending.verifier);
+          await connect({ origin: setup.origin, token });
+          sendHtml(res, 200, callbackHtml(true, "The document is opening in the Copilot app."));
         } catch (error) {
-          sendJson(res, 400, { error: typeof error?.publicMessage === "string" ? error.publicMessage : SETUP_FALLBACK_ERROR });
+          setup.error = typeof error?.publicMessage === "string" ? error.publicMessage : SETUP_FALLBACK_ERROR;
+          sendHtml(res, 400, callbackHtml(false, setup.error));
+        } finally {
+          setup.exchanging = null;
         }
         return;
       }
@@ -777,6 +918,7 @@ async function startSetup(setup, connect) {
   }
   setup.server = server;
   setup.url = `http://127.0.0.1:${address.port}${setup.path}`;
+  setup.redirectUri = `${setup.url}/callback`;
 }
 
 async function startShell(entry, fetchImpl) {
@@ -814,6 +956,7 @@ async function startShell(entry, fetchImpl) {
           title: entry.title,
           revision: entry.revision,
           sessionRefreshAt: entry.sessionRefreshAt,
+          ...(entry.signIn ? { signIn: entry.signIn } : {}),
         });
         return;
       }
@@ -839,10 +982,22 @@ async function startShell(entry, fetchImpl) {
         return;
       }
       if (req.method === "GET" && requestUrl.pathname === `${entry.path}/frame`) {
-        const handoff = await postJson(fetchImpl, entry.config, "/api/embed/handoff", {
-          documentId: entry.documentId,
-          parentOrigin: new URL(entry.shellUrl).origin,
-        });
+        let handoff;
+        try {
+          handoff = await postJson(fetchImpl, entry.config, "/api/embed/handoff", {
+            documentId: entry.documentId,
+            parentOrigin: new URL(entry.shellUrl).origin,
+          });
+        } catch (error) {
+          if (!authRejected(error) || !entry.onAuthLost) throw error;
+          // The shell's state poll moves the panel to the new sign-in page.
+          void entry.onAuthLost();
+          res.statusCode = 401;
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          res.setHeader("Cache-Control", "no-store");
+          res.end(AUTH_LOST_NOTICE);
+          return;
+        }
         const sessionTtlMs = Number(handoff.sessionTtlMs);
         if (Number.isFinite(sessionTtlMs) && sessionTtlMs > 0) {
           const margin = Math.min(30_000, Math.max(1_000, Math.floor(sessionTtlMs / 4)));
@@ -913,6 +1068,13 @@ async function setPresence(entry, fetchImpl, state) {
   });
 }
 
+const AUTH_LOST_NOTICE = "Your Markdoc sign-in has expired or was revoked. Sign in again to open this document.";
+
+function authRejected(error) {
+  const status = /^Markdoc \w+ \S+ failed \((\d{3})\)/.exec(error instanceof Error ? error.message : "")?.[1];
+  return status === "401" || status === "403";
+}
+
 async function stopTracking(entry) {
   entry.abort?.abort();
   entry.abort = null;
@@ -970,6 +1132,11 @@ async function pollEvents(entry, session, fetchImpl, sessionState, revision, sig
       if (current()) entry.cursor = cursor;
     } catch (error) {
       if (signal.aborted || error?.name === "AbortError") break;
+      if (authRejected(error) && entry.onAuthLost) {
+        // Not awaited: switching to sign-in stops tracking, which waits for this loop to end.
+        void entry.onAuthLost();
+        break;
+      }
       await logFailure(session, `Markdoc event watch failed for ${entry.documentId}`, error);
       await sleep(RETRY_DELAY_MS, signal);
     }
@@ -1018,6 +1185,7 @@ export async function startMarkdocExtension({
   joinSession,
   fetchImpl = globalThis.fetch,
   environment = process.env,
+  openExternal = openExternalDefault,
 } = {}) {
   if (typeof createCanvas !== "function" || typeof joinSession !== "function") {
     throw new TypeError("createCanvas and joinSession are required");
@@ -1026,7 +1194,7 @@ export async function startMarkdocExtension({
 
   const instances = new Map();
   const setups = new Map();
-  // Settings entered in the setup form. Memory only: they end with this extension process.
+  // The key from signing in. Memory only: it ends with this extension process.
   let connectedConfig = null;
   const sessionState = { idle: false, turnGuard: createTurnGuard() };
   let lifecycleQueue = Promise.resolve();
@@ -1046,13 +1214,13 @@ export async function startMarkdocExtension({
     }
   };
 
-  const stopEntry = async (entry, { closeShell = true } = {}) => {
+  const stopEntry = async (entry, { closeShell = true, announceLeave = true } = {}) => {
     if (entry.closed) return;
     entry.closed = true;
     rejectPendingCommands(entry, "Canvas closed");
     for (const wake of [...entry.commandWaiters]) wake();
     await stopTracking(entry);
-    await setPresence(entry, fetchImpl, "left").catch((error) => logFailure(session, `Markdoc presence close failed for ${entry.documentId}`, error));
+    if (announceLeave) await setPresence(entry, fetchImpl, "left").catch((error) => logFailure(session, `Markdoc presence close failed for ${entry.documentId}`, error));
     if (closeShell && entry.server) await closeServer(entry.server);
     if (entry.setupServer) await closeServer(entry.setupServer);
     instances.delete(entry.instanceId);
@@ -1063,11 +1231,14 @@ export async function startMarkdocExtension({
     try {
       details = await documentDetails(fetchImpl, entry.config, documentId);
     } catch (error) {
-      // Keep the working editor; tell Copilot how to reach the form for a key that can open this document.
+      if (authRejected(error) && entry.onAuthLost) {
+        // Not awaited: it runs after this action leaves the lifecycle queue.
+        void entry.onAuthLost();
+        throw new Error(NOT_CONNECTED);
+      }
+      // Keep the working editor. Only a MARKDOC_TOKEN can be limited to some documents; sign-in keys never are.
       if (/^Markdoc \w+ \S+ failed \(404\)/.test(error instanceof Error ? error.message : "") && await keyExcludesDocument(entry.config, documentId)) {
-        throw new Error(entry.config === connectedConfig
-          ? "This Markdoc access key is limited to other documents. Close this canvas and open the document again to connect with a key that can open it."
-          : "MARKDOC_TOKEN is limited to other documents. Use a key that can open this document.");
+        throw new Error("MARKDOC_TOKEN is limited to other documents. Use a key that can open this document.");
       }
       throw error;
     }
@@ -1105,9 +1276,9 @@ export async function startMarkdocExtension({
     }
   };
 
-  // `requestFetch` bounds the opening requests (the setup form passes one with a timeout); the shell and polling keep
+  // `requestFetch` bounds the opening requests (sign-in passes one with a timeout); the shell and polling keep
   // the long-lived fetch.
-  const openDocument = async (instanceId, documentId, config, requestFetch = fetchImpl) => {
+  const openDocument = async (instanceId, documentId, config, requestFetch = fetchImpl, { signedIn = false } = {}) => {
     const markdocUrl = new URL(config.origin);
     // Refuse before the key is sent anywhere; startShell would reject this address anyway.
     if (markdocUrl.protocol === "http:" && !(await resolvesLocally(markdocUrl.hostname))) throw new Error(PLAIN_HTTP_REMOTE_ERROR);
@@ -1136,8 +1307,12 @@ export async function startMarkdocExtension({
       commandWaiters: new Set(),
       pendingCommands: new Map(),
       setupServer: null,
+      signIn: "",
+      onAuthLost: null,
       closed: false,
     };
+    // Only a sign-in key can be renewed by signing in again; a MARKDOC_TOKEN from the environment would win anyway.
+    if (signedIn) entry.onAuthLost = () => reauthorize(entry);
     try {
       await startShell(entry, fetchImpl);
       instances.set(entry.instanceId, entry);
@@ -1161,43 +1336,78 @@ export async function startMarkdocExtension({
     setup.closed = true;
     setup.abort.abort();
     if (setup.server) await closeServer(setup.server);
+    if (setup.previousShell) await closeServer(setup.previousShell);
   };
 
-  const openSetup = async (instanceId, documentId, { prefill = prefilledOrigin(environment), notice = "" } = {}) => {
+  // A signed-in canvas whose key expired or was revoked: stop it and show sign-in in the same panel.
+  const reauthorize = (entry) => serializeLifecycle(async () => {
+    if (entry.closed || entry.signIn || instances.get(entry.instanceId) !== entry) return;
+    if (entry.config === connectedConfig) connectedConfig = null;
+    await stopEntry(entry, { closeShell: false, announceLeave: false });
+    const setup = await openSetup(entry.instanceId, entry.documentId, { notice: AUTH_LOST_NOTICE });
+    setups.get(entry.instanceId).previousShell = entry.server;
+    entry.signIn = setup.url;
+  });
+
+  const openSetup = async (instanceId, documentId, { notice = "" } = {}) => {
+    const origin = markdocOrigin(environment);
+    if (origin.startsWith("http:") && !(await resolvesLocally(new URL(origin).hostname))) throw new Error(PLAIN_HTTP_REMOTE_ERROR);
     const setup = {
       instanceId,
       documentId,
-      prefill,
+      origin,
       notice,
       path: `/${randomBytes(24).toString("base64url")}`,
       scriptNonce: randomBytes(18).toString("base64url"),
       url: "",
+      redirectUri: "",
       shellUrl: "",
       server: null,
       attempts: 0,
+      pending: null,
+      exchanging: null,
+      error: "",
       abort: new AbortController(),
       closed: false,
     };
     const isClosed = () => setup.closed || setup.abort.signal.aborted || setups.get(instanceId) !== setup;
+    const boundedFetch = () => {
+      const signal = AbortSignal.any([setup.abort.signal, AbortSignal.timeout(SETUP_CONNECT_TIMEOUT_MS)]);
+      return (url, init = {}) => fetchImpl(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal });
+    };
+    const publicError = (error) => Object.assign(new Error("Could not connect"), { publicMessage: setupErrorMessage(error, { closed: isClosed() }) });
+    const exchange = async (code, verifier) => {
+      try {
+        if (isClosed()) throw new Error("Canvas closed");
+        const response = await postJson(boundedFetch(), { origin, token: "" }, "/api/connect/copilot/token", { code, code_verifier: verifier, redirect_uri: setup.redirectUri });
+        if (typeof response?.token !== "string") throw new Error("Markdoc returned no key");
+        return response.token;
+      } catch (error) {
+        throw publicError(error);
+      }
+    };
     const connect = (config) => serializeLifecycle(async () => {
       try {
         if (isClosed()) throw new Error("Canvas closed");
-        const signal = AbortSignal.any([setup.abort.signal, AbortSignal.timeout(SETUP_CONNECT_TIMEOUT_MS)]);
-        const requestFetch = (url, init = {}) => fetchImpl(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal });
+        const requestFetch = boundedFetch();
         await agentDetails(requestFetch, config);
-        const opened = await openDocument(instanceId, documentId, config, requestFetch);
+        const opened = await openDocument(instanceId, documentId, config, requestFetch, { signedIn: true });
         connectedConfig = config;
         setups.delete(instanceId);
         setup.shellUrl = opened.url;
         instances.get(instanceId).setupServer = setup.server;
+        if (setup.previousShell) {
+          await closeServer(setup.previousShell);
+          setup.previousShell = null;
+        }
         return opened;
       } catch (error) {
-        throw Object.assign(new Error("Could not connect"), { publicMessage: setupErrorMessage(error, { closed: isClosed() }) });
+        throw publicError(error);
       }
     });
-    await startSetup(setup, connect);
+    await startSetup(setup, { exchange, connect, openExternal });
     setups.set(instanceId, setup);
-    return { url: setup.url, title: "Connect Markdoc", status: SETUP_STATUS };
+    return { url: setup.url, title: SETUP_TITLE, status: SETUP_STATUS };
   };
 
   const canvas = createCanvas({
@@ -1322,27 +1532,20 @@ export async function startMarkdocExtension({
         };
       }
       const pendingSetup = setups.get(ctx.instanceId);
-      if (pendingSetup) return { url: pendingSetup.url, title: "Connect Markdoc", status: SETUP_STATUS };
+      if (pendingSetup) return { url: pendingSetup.url, title: SETUP_TITLE, status: SETUP_STATUS };
       if (instances.size > 0 || setups.size > 0) throw new Error("Only one Markdoc canvas can be open per Copilot session; reuse or close the existing canvas");
       if (!config) return openSetup(ctx.instanceId, documentId);
       try {
-        return await openDocument(ctx.instanceId, documentId, config);
+        return await openDocument(ctx.instanceId, documentId, config, fetchImpl, { signedIn: config === connectedConfig });
       } catch (error) {
-        // A key entered in the form may be expired, revoked, or limited to another document; ask for a new one.
-        // Markdoc answers 404 both for a missing document and for one outside a scoped key, so keep the key on a 404
-        // unless /api/me shows it is limited to other documents.
-        const status = /^Markdoc \w+ \S+ failed \((\d{3})\)/.exec(error instanceof Error ? error.message : "")?.[1];
-        const keyCannotOpen = status === "401" || status === "403" || (status === "404" && await keyExcludesDocument(config, documentId));
-        if (config !== connectedConfig || !keyCannotOpen) throw error;
+        // A sign-in key expires after a day and can be revoked in Settings; ask the person to sign in again.
+        if (config !== connectedConfig || !authRejected(error)) throw error;
         connectedConfig = null;
-        return openSetup(ctx.instanceId, documentId, {
-          prefill: config.origin,
-          notice: "The access key you entered earlier does not open this document. Enter a key for this document.",
-        });
+        return openSetup(ctx.instanceId, documentId, { notice: AUTH_LOST_NOTICE });
       }
     }),
     onClose: (ctx) => {
-      // Cancel an in-flight Connect now; otherwise this close would wait behind it in the lifecycle queue.
+      // Cancel an in-flight sign-in now; otherwise this close would wait behind it in the lifecycle queue.
       setups.get(ctx.instanceId)?.abort.abort();
       return serializeLifecycle(async () => {
         await closeSetup(ctx.instanceId);
@@ -1352,11 +1555,57 @@ export async function startMarkdocExtension({
     },
   });
 
+  const toolFailure = (message) => ({ textResultForLlm: message, resultType: "failure", error: message });
+  const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+  // Acts only on a document a canvas has open, with that canvas's key; the key never leaves this process otherwise.
+  const callCanvasTool = async (spec, args) => {
+    const documentId = String(args?.[spec.documentField] ?? "").trim();
+    // Both IDs become URL path segments on the server, so anything but a plain ID could reach another document.
+    for (const field of [spec.documentField, "requestId"]) {
+      const value = field === spec.documentField ? documentId : args?.[field];
+      if (value !== undefined && !SAFE_ID.test(String(value))) return toolFailure(`${field} must be a Markdoc ID (letters, digits, - and _).`);
+    }
+    const entry = [...instances.values()].find((candidate) => !candidate.closed && candidate.documentId === documentId);
+    if (!entry) return toolFailure(`Document ${documentId || "(none)"} is not open in the Markdoc canvas; ${canvasToolName(spec.name)} acts only on the document the canvas shows.`);
+    const forwarded = { ...(args ?? {}), [spec.documentField]: documentId };
+    let response;
+    try {
+      response = await fetchImpl(`${entry.config.origin}/api/mcp`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${entry.config.token}`,
+          Accept: "application/json, text/event-stream",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: spec.name, arguments: forwarded } }),
+      });
+    } catch (error) {
+      return toolFailure(`Markdoc ${spec.name} could not reach ${entry.config.origin}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!response.ok) {
+      const detail = await readError(response);
+      if (response.status === 401) void entry.onAuthLost?.();
+      return toolFailure(`Markdoc ${spec.name} failed (${response.status})${detail ? `: ${detail}` : ""}`);
+    }
+    const body = await response.json().catch(() => null);
+    if (!body || body.error) return toolFailure(`Markdoc ${spec.name} failed: ${body?.error?.message ?? "unreadable response"}`);
+    const text = (body.result?.content ?? []).filter((part) => part?.type === "text").map((part) => part.text).join("\n");
+    return { textResultForLlm: text || "Done.", resultType: body.result?.isError ? "failure" : "success" };
+  };
+  const tools = CANVAS_TOOL_SPECS.map((spec) => ({
+    name: canvasToolName(spec.name),
+    description: `${spec.description} Acts as the agent signed in to the Markdoc canvas, on the document it shows; use these markdoc_canvas_ tools for Markdoc canvas events.`,
+    parameters: spec.parameters,
+    defer: "never",
+    handler: (args) => callCanvasTool(spec, args),
+  }));
+
   session = await joinSession({
     requestedEnvironmentVariables: ["MARKDOC_URL", "MARKDOC_TOKEN"],
     // No `availableTools` here: it is session-wide and would strip the person's own tools. Event turns are limited by
     // the turn guard instead.
     hooks: { onPreToolUse: (input) => sessionState.turnGuard.preToolUse(input) },
+    tools,
     canvases: [canvas],
   });
   session.on?.("assistant.turn_start", () => {

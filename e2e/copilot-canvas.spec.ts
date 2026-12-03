@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { createDocument, mintToken, signIn, type MintedToken } from "./helpers";
+import { createDocument, signIn } from "./helpers";
 
 const extensionModule = "../extensions/markdoc/extension-core.mjs";
 
@@ -9,6 +9,11 @@ interface TestCanvas {
   actions: { name: string; handler: (context: { instanceId: string; input: Record<string, unknown> }) => unknown }[];
 }
 
+interface CanvasTool {
+  name: string;
+  handler: (args: Record<string, unknown>) => Promise<{ textResultForLlm: string; resultType: string }>;
+}
+
 const SOURCE = "# Canvas\n\nEdit this document with Copilot.\n\n## Goals\n\nShip the bridge.\n";
 
 /** `frame-ancestors x; frame-src a b` → { "frame-ancestors": ["x"], "frame-src": ["a", "b"] }. */
@@ -16,51 +21,75 @@ function directives(header: string | undefined): Record<string, string[]> {
   return Object.fromEntries((header ?? "").split(";").map((part) => part.trim().split(/\s+/)).filter((part) => part[0]).map(([name, ...values]) => [name, values]));
 }
 
-test("the loopback canvas spends a token handoff and frames the editor without dashboard chrome", async ({ browser }) => {
+test("the loopback canvas signs in through Markdoc, spends a token handoff, and frames the editor without dashboard chrome", async ({ browser }) => {
   const owner = await signIn(browser, "copilot-canvas-owner");
   const canvasContext = await browser.newContext();
   let canvas: TestCanvas | undefined;
-  let minted: MintedToken | undefined;
+  let connectedTokenId: string | undefined;
   try {
     const { startMarkdocExtension } = await import(extensionModule);
     const documentId = await createDocument(owner.page, SOURCE, "Canvas document");
-    minted = await mintToken(owner.page, "Copilot app", { scope: "full", documentIds: [documentId] });
-    const token = minted.token;
+    const authorizeUrls: string[] = [];
     const handlers = new Map<string, () => void>();
+    let canvasTools: CanvasTool[] = [];
     await startMarkdocExtension({
       createCanvas: (options: TestCanvas) => {
         canvas = options;
         return options;
       },
-      joinSession: async () => ({
-        send: async () => "message-id",
-        log: async () => {},
-        on: (name: string, handler: () => void) => {
-          handlers.set(name, handler);
-          return () => handlers.delete(name);
-        },
-      }),
+      joinSession: async (options: { tools?: CanvasTool[] }) => {
+        canvasTools = options.tools ?? [];
+        return {
+          send: async () => "message-id",
+          log: async () => {},
+          on: (name: string, handler: () => void) => {
+            handlers.set(name, handler);
+            return () => handlers.delete(name);
+          },
+        };
+      },
       environment: { ...process.env, MARKDOC_URL: new URL(owner.page.url()).origin, MARKDOC_TOKEN: "" },
+      // The owner's signed-in browser plays the system browser the extension would open.
+      openExternal: async (url: string) => {
+        authorizeUrls.push(url);
+      },
     });
     expect(canvas).toBeDefined();
-    // #2643: with no MARKDOC_TOKEN the canvas opens a local Connect Markdoc form, then moves on to the editor.
+    // #2646: with no MARKDOC_TOKEN the canvas asks only for sign-in; no address, no key.
     const setup = await canvas!.open({ instanceId: "e2e-canvas", input: { id: documentId } });
 
     const page = await canvasContext.newPage();
     await page.setViewportSize({ width: 500, height: 800 });
     await page.goto(setup.url);
-    await expect(page.getByRole("heading", { name: "Connect Markdoc" })).toBeVisible();
-    await expect(page.getByLabel(/Markdoc address/)).toHaveValue(new URL(owner.page.url()).origin);
-    await expect(page.getByLabel(/Access key/)).toBeFocused();
-    await page.getByLabel(/Access key/).fill("mdk_not-a-valid-key");
-    await page.getByRole("button", { name: "Connect" }).click();
-    await expect(page.getByRole("status")).toContainText(/did not accept that access key/);
-    await page.getByLabel(/Access key/).fill(token);
-    await page.screenshot({ path: test.info().outputPath("canvas-setup-500.png") });
-    await page.getByRole("button", { name: "Connect" }).click();
+    await expect(page.getByRole("heading", { name: "Sign in to Markdoc" })).toBeVisible();
+    await expect(page.locator("input")).toHaveCount(0);
+    await page.screenshot({ path: test.info().outputPath("canvas-signin-500.png") });
+    await page.getByRole("button", { name: "Sign in to Markdoc" }).click();
+    await expect(page.getByRole("status")).toContainText(/Finish signing in in your browser/);
+    expect(authorizeUrls).toHaveLength(1);
+    // A panel that reloads while consent is open keeps waiting and still opens the document afterwards.
+    await page.reload();
+    await expect(page.getByRole("status")).toContainText(/Finish signing in in your browser/);
+    await expect(page.getByRole("button", { name: "Sign in to Markdoc" })).toBeDisabled();
+    await expect(page.getByRole("link", { name: "open the sign-in page" })).toHaveAttribute("href", authorizeUrls[0]);
+
+    const consent = owner.page;
+    await consent.setViewportSize({ width: 1280, height: 800 });
+    await consent.goto(authorizeUrls[0]);
+    await expect(consent.getByTestId("connect-copilot-card")).toBeVisible();
+    await expect(consent.getByLabel(/Edit/)).toBeChecked();
+    await expect(consent.getByTestId("connect-copilot-allow")).toBeEnabled();
+    await consent.screenshot({ path: test.info().outputPath("connect-copilot-consent.png") });
+    await consent.getByTestId("connect-copilot-allow").click();
+    await expect(consent.getByRole("heading", { name: "Markdoc is connected" })).toBeVisible();
+
     await page.waitForURL((url) => url.href !== setup.url);
     const opened = { url: page.url() };
-    expect(opened.url).not.toContain(token);
+    const tokens = await (await consent.request.get("/api/tokens")).json() as { tokens: { id: string; name: string; expiresAt: string | null }[] };
+    const connected = tokens.tokens.find((item) => item.name === "Copilot app");
+    expect(connected).toBeDefined();
+    connectedTokenId = connected!.id;
+    expect(new Date(connected!.expiresAt!).getTime() - Date.now()).toBeLessThanOrEqual(24 * 3_600_000 + 60_000);
     await page.setViewportSize({ width: 1280, height: 800 });
     await expect(page.locator("iframe")).toBeVisible();
     const editor = page.frameLocator("iframe");
@@ -93,7 +122,7 @@ test("the loopback canvas spends a token handoff and frames the editor without d
 
     const embeddedFrame = page.frames().find((frame) => frame !== page.mainFrame());
     expect(embeddedFrame).toBeDefined();
-    const appOrigin = new URL(owner.page.url()).origin;
+    const appOrigin = new URL(authorizeUrls[0]).origin;
     const cookies = await canvasContext.cookies(appOrigin);
     expect(cookies.some((cookie) => cookie.name === "markdoc.embed-session")).toBe(true);
     expect(cookies.some((cookie) => cookie.name === "authjs.session-token")).toBe(false);
@@ -140,6 +169,24 @@ test("the loopback canvas spends a token handoff and frames the editor without d
     await expect(stack.getByTestId("presence-waiting")).toHaveCount(0);
     await expect(popover.getByTestId("connect-agent")).toHaveCount(0);
     await page.keyboard.press("Escape");
+
+    // #2647: the request is addressed to the canvas's own agent, and the canvas tools act as that agent, so the
+    // whole claim → reply → complete round trip works without any other Markdoc key in the session.
+    const listed = await (await owner.page.request.get(`/api/documents/${documentId}/requests`)).json() as { requests: { id: string; threadId: string | null; status: string }[] };
+    const asked = listed.requests.find((item) => item.status === "open");
+    expect(asked).toBeDefined();
+    const tool = async (name: string, args: Record<string, unknown>) => {
+      const result = await canvasTools.find((item) => item.name === name)!.handler(args);
+      expect(result.resultType, `${name}: ${result.textResultForLlm}`).toBe("success");
+      return result.textResultForLlm;
+    };
+    expect(await tool("markdoc_canvas_claim_request", { documentId, requestId: asked!.id })).toContain(`Claimed request ${asked!.id}`);
+    expect(await tool("markdoc_canvas_read_document", { id: documentId })).toContain("Ship the bridge");
+    await tool("markdoc_canvas_comment", { id: documentId, action: "reply", threadId: asked!.threadId, body: "Tightened.", requestId: asked!.id });
+    expect(await tool("markdoc_canvas_complete_request", { documentId, requestId: asked!.id, summary: "Replied in the thread." })).toContain("is done");
+    await expect(thread.getByTestId("comment-request-chip")).toHaveAttribute("data-status", "done");
+    const elsewhere = await canvasTools.find((item) => item.name === "markdoc_canvas_read_document")!.handler({ id: "not-the-open-document" });
+    expect(elsewhere.resultType).toBe("failure");
 
     // #2637: the editor reports where the user is to the shell, and the agent can move the view.
     const action = (name: string, input: Record<string, unknown> = {}) =>
@@ -197,7 +244,7 @@ test("the loopback canvas spends a token handoff and frames the editor without d
   } finally {
     await canvas?.onClose({ instanceId: "e2e-canvas" });
     // After the extension has let go of the document: revoking disconnects the token's collab sessions.
-    await minted?.revoke();
+    if (connectedTokenId) await owner.page.request.delete(`/api/tokens/${connectedTokenId}`);
     await canvasContext.close();
     await owner.context.close();
   }

@@ -12,19 +12,11 @@ mkdir -p ~/.copilot/extensions/markdoc
 cp -R extensions/markdoc/. ~/.copilot/extensions/markdoc/
 ```
 
-The first time you open the canvas, the panel shows a **Connect Markdoc** form
-that asks for two values:
+The first time you open the canvas, the panel shows **Sign in to Markdoc**. Choose it: your browser opens markdoc.app, where you sign in with GitHub if you are not already, pick what Copilot may do (Edit, Comment, or Read), and choose **Allow**. The panel then opens the document. There is no address or key to copy.
 
-```text
-MARKDOC_URL
-MARKDOC_TOKEN
-```
+Sign-in follows the native-app OAuth pattern (RFC 8252 with PKCE). Markdoc sends a one-time code, valid for 60 seconds, back to the extension's private `127.0.0.1` address, and only the extension holds the verifier that turns it into a key. The key lasts one day, is listed as **Copilot app** under **Settings -> Agents & API access**, where you can revoke it, and is kept in memory for the rest of the Copilot session only: it is not written to disk, added to the chat or session history, or put in a URL. When it expires or is revoked, the next document you open asks you to sign in again. Choosing **Cancel** on the consent page creates nothing.
 
-`MARKDOC_URL` must be the Markdoc origin, such as `http://192.168.1.20:3000`, without a path. The quickest way to get both values is **Connect an AI agent** in a document (Share, the people menu, or `/agent`): **Create access key** makes a key limited to that document, comment-only, that expires in 90 days, and the **Using the Markdoc canvas in the GitHub Copilot app?** section shows `MARKDOC_URL` and `MARKDOC_TOKEN` with copy buttons. Paste them into the form and choose **Connect**; the panel then opens the document. If you later open a document that key cannot open (for example, a different document, or after the key expires), the form appears again with the address filled in. **Settings -> Agents & API access** creates keys with other scopes or lifetimes. The key is shown once; the extension never prints it.
-
-The form is a private page served by the extension on `127.0.0.1`. The key goes from that page to the extension once, is checked against Markdoc, and is kept in memory for the rest of the Copilot session only: it is not written to disk, added to the chat or session history, or put in a URL. To skip the form, set `MARKDOC_URL` and `MARKDOC_TOKEN` in the environment that launches the Copilot app (the app passes through only variables that already exist there; it does not prompt for them), then restart the app. If only `MARKDOC_URL` is set, the form fills it in.
-
-There is no one-click link from Markdoc into the app, because a key in a link would leak into browser history and logs. The key is long-lived only as long as you choose; every canvas session it opens is a separate 60-second, one-time handoff.
+The canvas uses `https://markdoc.app` unless `MARKDOC_URL` names another server (self-hosting or local development). Setting `MARKDOC_TOKEN` in the environment that launches the Copilot app skips sign-in and uses that key instead; the app passes through only variables that already exist there, so restart it after setting them.
 
 Ask Copilot to call the `markdoc-document` canvas with a document id, or use:
 
@@ -49,6 +41,10 @@ The extension starts a random local shell for the panel. The shell obtains a one
 | `show_comments` | Open the comments panel, a tab, or one thread. |
 
 The editor reports its view state to the panel shell only, after checking the shell's exact origin, at most four times a second. Navigation commands are accepted only from that same origin. Agent navigation never takes keyboard focus from the chat.
+
+## Agent tools
+
+The extension gives the session its own Markdoc tools: `markdoc_canvas_read_document`, `markdoc_canvas_comments`, `markdoc_canvas_comment`, `markdoc_canvas_suggest`, `markdoc_canvas_replace_content`, `markdoc_canvas_claim_request`, and `markdoc_canvas_complete_request`. They act as the signed-in **Copilot app** agent, so requests addressed to it can be claimed and answered without a separate Markdoc MCP key. They work only on the document open in the canvas; any other document is refused before a request is sent.
 
 ## Events
 

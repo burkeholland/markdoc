@@ -46,6 +46,11 @@ export function createClient({ baseUrl, publicUrl = baseUrl, token, fetch: fetch
   const publicBase = publicUrl.replace(/\/$/, "");
   const authorization = ["Bearer", token].join(" ");
   async function request(method, path, body) {
+    // IDs are interpolated into paths; refuse dot segments and encoded separators so an ID cannot reach another resource.
+    const pathname = path.split(/[?#]/)[0];
+    if (pathname.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment)) || /\\|%2f|%5c/i.test(pathname)) {
+      throw new Error(`Refused ${method} ${path}: an ID contains a path separator or dot segment.`);
+    }
     const res = await fetchImpl(base + path, {
       method,
       headers: { Authorization: authorization, "Content-Type": "application/json", Accept: "application/json, text/markdown" },
@@ -658,7 +663,7 @@ export function registerTools(server, client) {
       annotations: ADDITIVE,
     },
     async ({ documentId, requestId }) => {
-      const { request } = await api("POST", `/api/documents/${documentId}/requests/${requestId}/claim`);
+      const { request } = await api("POST", `/api/documents/${encodeURIComponent(documentId)}/requests/${encodeURIComponent(requestId)}/claim`);
       return ok(
         `Claimed request ${request.id} (${request.mode}) on document ${documentId}.\nInstruction: ${request.instruction}\n${request.selection ? `Selected text: ${JSON.stringify(request.selection.quote)}` : "Applies to the whole document."}\nOpen it: ${docUrl(documentId)}`,
         { request },
@@ -679,7 +684,7 @@ export function registerTools(server, client) {
       annotations: ADDITIVE,
     },
     async ({ documentId, requestId, summary }) => {
-      const res = await api("POST", `/api/documents/${documentId}/requests/${requestId}/complete`, summary ? { summary } : {});
+      const res = await api("POST", `/api/documents/${encodeURIComponent(documentId)}/requests/${encodeURIComponent(requestId)}/complete`, summary ? { summary } : {});
       const { request, notified, alreadyDone, warnings } = res;
       const r = request.result ?? { suggestions: 0, comments: 0 };
       // Say only what the server did: the already-done no-op and a requester without a login notify nobody.
