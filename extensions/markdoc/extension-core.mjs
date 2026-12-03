@@ -609,7 +609,7 @@ function setupHtml(setup) {
 <body>
   <main>
     <h1>Connect Markdoc</h1>
-    <p>Copilot needs your Markdoc address and an access key to open this document.</p>
+    <p>${htmlText(setup.notice || "Copilot needs your Markdoc address and an access key to open this document.")}</p>
     <ol>
       <li>Open the document in Markdoc in your browser.</li>
       <li>Choose <b>Connect an AI agent</b> (in Share, the people menu, or <b>/agent</b>), then <b>Create access key</b>.</li>
@@ -1111,11 +1111,12 @@ export async function startMarkdocExtension({
     if (setup.server) await closeServer(setup.server);
   };
 
-  const openSetup = async (instanceId, documentId) => {
+  const openSetup = async (instanceId, documentId, { prefill = prefilledOrigin(environment), notice = "" } = {}) => {
     const setup = {
       instanceId,
       documentId,
-      prefill: prefilledOrigin(environment),
+      prefill,
+      notice,
       path: `/${randomBytes(24).toString("base64url")}`,
       scriptNonce: randomBytes(18).toString("base64url"),
       url: "",
@@ -1269,7 +1270,17 @@ export async function startMarkdocExtension({
       if (pendingSetup) return { url: pendingSetup.url, title: "Connect Markdoc", status: SETUP_STATUS };
       if (instances.size > 0 || setups.size > 0) throw new Error("Only one Markdoc canvas can be open per Copilot session; reuse or close the existing canvas");
       if (!config) return openSetup(ctx.instanceId, documentId);
-      return openDocument(ctx.instanceId, documentId, config);
+      try {
+        return await openDocument(ctx.instanceId, documentId, config);
+      } catch (error) {
+        // A key entered in the form may be expired, revoked, or limited to another document; ask for a new one.
+        if (config !== connectedConfig || !/\((401|403)\)/.test(error instanceof Error ? error.message : "")) throw error;
+        connectedConfig = null;
+        return openSetup(ctx.instanceId, documentId, {
+          prefill: config.origin,
+          notice: "The access key you entered earlier does not open this document. Enter a key for this document.",
+        });
+      }
     }),
     onClose: (ctx) => serializeLifecycle(async () => {
       await closeSetup(ctx.instanceId);

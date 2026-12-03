@@ -641,6 +641,7 @@ test("asks for the address and key in the canvas when they are not set, and keep
         res.end(JSON.stringify(value));
       };
       if (req.headers.authorization !== `Bearer ${key}`) return json({ error: "Invalid token" }, 401);
+      if (url.pathname === "/api/documents/doc-2") return json({ error: "Forbidden" }, 403);
       if (url.pathname === "/api/me") return json({ user: { login: "burke" }, agent: "Copilot app", agentMention: { slug: "Copilot-app", unique: true } });
       if (url.pathname === "/api/documents/doc-1") return json({ document: { id: "doc-1", title: "Launch plan" } });
       if (url.pathname === "/api/agent/documents/doc-1/presence") return json({ ok: true });
@@ -723,6 +724,17 @@ test("asks for the address and key in the canvas when they are not set, and keep
     const reopened = await canvasOptions.open({ instanceId: "instance-3", input: { id: "doc-1" } });
     assert.equal(reopened.title, "Launch plan", "the entered settings last for the rest of the session");
     await canvasOptions.onClose({ instanceId: "instance-3" });
+
+    const otherDocument = await canvasOptions.open({ instanceId: "instance-4", input: { id: "doc-2" } });
+    assert.equal(otherDocument.title, "Connect Markdoc", "a saved key that cannot open a document brings the form back");
+    const otherPage = await (await fetch(otherDocument.url)).text();
+    assert.match(otherPage, new RegExp(`value="${origin}"`));
+    assert.match(otherPage, /does not open this document/);
+    assert.doesNotMatch(otherPage, new RegExp(key));
+    await canvasOptions.onClose({ instanceId: "instance-4" });
+    const afterReset = await canvasOptions.open({ instanceId: "instance-5", input: { id: "doc-1" } });
+    assert.equal(afterReset.title, "Connect Markdoc", "the rejected key is forgotten");
+    await canvasOptions.onClose({ instanceId: "instance-5" });
     assert.equal(logs.some((message) => String(message).includes(key)), false);
   } finally {
     for (const instanceId of [...runtime.instances.keys()]) await canvasOptions.onClose({ instanceId });
