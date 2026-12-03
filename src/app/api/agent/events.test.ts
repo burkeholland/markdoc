@@ -181,15 +181,18 @@ describe("GET /api/agent/documents/:id/events — own writes", () => {
 
     await postAs(cam, { action: "reply", threadId: joinedThread.id, body: "Wait, how did you answer so fast?" });
     await postAs(cam, { action: "reply", threadId: otherThread.id, body: "Just me again." });
+    // The event body is clipped at 120 characters; an @mention after that still keeps the reply from counting as joined.
+    await postAs(cam, { action: "reply", threadId: joinedThread.id, body: `${"Some long context. ".repeat(10)}@olive/Copilot-CLI can you take this?` });
     const page = await watch(`?since=${cursor}&wait=5`);
-    const replies = page.events.filter((e) => e.type === "comment.replied") as (Ev & { threadId: string; joined?: boolean })[];
-    expect(replies.map((e) => [e.threadId, e.joined])).toEqual([
-      [joinedThread.id, true],
-      [otherThread.id, false],
+    const replies = page.events.filter((e) => e.type === "comment.replied") as (Ev & { threadId: string; joined?: boolean; namesAgent?: boolean })[];
+    expect(replies.map((e) => [e.threadId, e.joined, e.namesAgent ?? false])).toEqual([
+      [joinedThread.id, true, false],
+      [otherThread.id, false, false],
+      [joinedThread.id, false, true],
     ]);
     // Another agent of the same user did not join either thread.
     const scribePage = await watch(`?since=${cursor}&wait=5`, scribe);
-    expect(scribePage.events.filter((e) => e.type === "comment.replied").map((e) => (e as Ev & { joined?: boolean }).joined)).toEqual([false, false]);
+    expect(scribePage.events.filter((e) => e.type === "comment.replied").map((e) => (e as Ev & { joined?: boolean }).joined)).toEqual([false, false, false]);
   });
 
   it("only returns cross-document mentions for documents the token user can open", async () => {

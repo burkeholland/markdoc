@@ -205,7 +205,7 @@ function pushable(event, entry) {
   // A reply in a thread this agent joined continues that conversation without a fresh @mention. A reply that names
   // an agent is left to the `mention` event, so it is never pushed twice.
   if (event.type === "comment.replied") {
-    if (event.actor?.self || !event.threadId || namesAnyAgent(event)) return false;
+    if (event.actor?.self || !event.threadId || event.namesAgent === true || namesAnyAgent(event)) return false;
     return event.joined === true || Boolean(entry.joinedThreads?.has(event.threadId));
   }
   return true;

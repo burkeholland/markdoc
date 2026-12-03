@@ -76,6 +76,8 @@ export type AgentEvent =
       at: string;
       /** On `comment.replied`: the polling token has itself commented or replied in this thread. */
       joined?: boolean;
+      /** On `comment.replied`: the full reply @mentions an agent, so mention and request events carry it. */
+      namesAgent?: boolean;
     }
   | { type: "suggestion.accepted" | "suggestion.rejected"; documentId: string; threadId: string | null; replyId?: string; by: string; byKind: string; author: string | null; quote: string | null; actor: EventActor; at: string }
   | { type: "review.created"; documentId: string; reviewId: string; by: string; byKind: string; verdict: string; summary: string; comments: number; suggestions: number; threadIds: string[]; actor: EventActor; at: string }
@@ -383,7 +385,7 @@ async function markJoinedThreads(docId: string, selfId: string | null, events: A
       ),
     );
   const joined = new Set(rows.map((r) => r.threadId));
-  for (const e of replies) e.joined = joined.has(e.threadId as string);
+  for (const e of replies) e.joined = !e.namesAgent && joined.has(e.threadId as string);
 }
 
 function activityToEvent(row: typeof schema.activity.$inferSelect, selfId: string | null): AgentEvent | null {
@@ -398,7 +400,7 @@ function activityToEvent(row: typeof schema.activity.$inferSelect, selfId: strin
     case "comment.reply":
     case "comment.resolve": {
       const type = row.action === "comment.add" ? "comment.added" : row.action === "comment.reply" ? "comment.replied" : "comment.resolved";
-      return { type, ...base, threadId: typeof d.threadId === "string" ? d.threadId : null, author: row.actorName, authorKind: row.actorKind, body: typeof d.quote === "string" ? d.quote : "", quote: typeof d.anchor === "string" ? d.anchor : null };
+      return { type, ...base, threadId: typeof d.threadId === "string" ? d.threadId : null, author: row.actorName, authorKind: row.actorKind, body: typeof d.quote === "string" ? d.quote : "", quote: typeof d.anchor === "string" ? d.anchor : null, ...(d.namesAgent === true ? { namesAgent: true } : {}) };
     }
     case "comment.suggestion.accepted":
     case "comment.suggestion.rejected":

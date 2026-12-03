@@ -643,6 +643,7 @@ test("secures the shell, deduplicates pushes, selects active and idle delivery m
       reply("thread-joined", "wait, how did you respond so fast?", "2026-08-28T00:00:10.000Z", { joined: true }),
       reply("thread-strangers", "talking among ourselves", "2026-08-28T00:00:11.000Z", { joined: false }),
       reply("thread-joined", "@burke/Copilot-app one more thing", "2026-08-28T00:00:12.000Z", { joined: true }),
+      reply("thread-joined", "long context, clipped before the mention…", "2026-08-28T00:00:12.500Z", { joined: true, namesAgent: true }),
       reply("thread-joined", "my own reply", "2026-08-28T00:00:13.000Z", { joined: true, actor: { id: "agent:1:Copilot app", kind: "agent", self: true } }),
       // The agent was pushed this thread's request earlier, so a follow-up counts even before the server sees its reply.
       reply("thread-legacy", "thanks, and also the intro?", "2026-08-28T00:00:14.000Z", { joined: false }),
