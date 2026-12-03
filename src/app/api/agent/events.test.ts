@@ -22,6 +22,7 @@ const { GET: GET_EVENTS } = await import("@/app/api/agent/documents/[id]/events/
 const { GET: GET_ALL_EVENTS } = await import("@/app/api/agent/events/route");
 const { PATCH: PATCH_CONTENT } = await import("@/app/api/documents/[id]/content/route");
 const { POST: POST_COMMENTS } = await import("@/app/api/documents/[id]/comments/route");
+const { createReview } = await import("@/server/reviews");
 
 interface EventActor {
   id: string | null;
@@ -166,6 +167,47 @@ describe("GET /api/agent/documents/:id/events — own writes", () => {
     expect(page.events.find((e) => e.type === "comment.added")!.actor).toMatchObject({ id: owner.id, name: "Olive", login: "olive", kind: "user", agent: null, self: false });
     expect(page.events.find((e) => e.type === "mention")!.actor).toMatchObject({ login: "olive", kind: "user", self: false });
     expect(page.events.find((e) => e.type === "mention")!.agent).toBe("Copilot-CLI");
+  });
+
+  it("marks a reply joined only in threads the token has commented in", async () => {
+    const postAs = async (who: Actor | null, body: unknown, bearer?: string) => {
+      const res = await as(who, () => POST_COMMENTS(req(`/api/documents/${docId}/comments`, body), params(docId)), bearer);
+      expect(res.status).toBe(200);
+      return (await res.json()) as { id: string };
+    };
+    const joinedThread = await postAs(cam, { action: "add", quote: "First paragraph", body: "Can someone look at this?" });
+    const otherThread = await postAs(cam, { action: "add", quote: "First paragraph", body: "Unrelated note." });
+    await postAs(null, { action: "reply", threadId: joinedThread.id, body: "On it." }, token);
+    const cursor = await cursorNow();
+
+    await postAs(cam, { action: "reply", threadId: joinedThread.id, body: "Wait, how did you answer so fast?" });
+    await postAs(cam, { action: "reply", threadId: otherThread.id, body: "Just me again." });
+    // The event body is clipped at 120 characters; an @mention after that still keeps the reply from counting as joined.
+    await postAs(cam, { action: "reply", threadId: joinedThread.id, body: `${"Some long context. ".repeat(10)}@olive/Copilot-CLI can you take this?` });
+    const page = await watch(`?since=${cursor}&wait=5`);
+    const replies = page.events.filter((e) => e.type === "comment.replied") as (Ev & { threadId: string; joined?: boolean; namesAgent?: boolean })[];
+    expect(replies.map((e) => [e.threadId, e.joined, e.namesAgent ?? false])).toEqual([
+      [joinedThread.id, true, false],
+      [otherThread.id, false, false],
+      [joinedThread.id, false, true],
+    ]);
+    // Another agent of the same user did not join either thread.
+    const scribePage = await watch(`?since=${cursor}&wait=5`, scribe);
+    expect(scribePage.events.filter((e) => e.type === "comment.replied").map((e) => (e as Ev & { joined?: boolean }).joined)).toEqual([false, false, false]);
+  });
+
+  it("counts a thread the token opened in a review as joined", async () => {
+    const { review } = await createReview(docId, { ...owner, agent: "Copilot CLI" }, "owner", {
+      summary: "One note.",
+      verdict: "comment",
+      comments: [{ quote: "First paragraph", body: "Consider a stronger opening." }],
+    });
+    const [threadId] = review.threadIds;
+    const cursor = await cursorNow();
+    const res = await as(cam, () => POST_COMMENTS(req(`/api/documents/${docId}/comments`, { action: "reply", threadId, body: "Agreed, what would you suggest?" }), params(docId)));
+    expect(res.status).toBe(200);
+    const page = await watch(`?since=${cursor}&wait=5`);
+    expect(page.events.filter((e) => e.type === "comment.replied").map((e) => (e as Ev & { joined?: boolean }).joined)).toEqual([true]);
   });
 
   it("only returns cross-document mentions for documents the token user can open", async () => {

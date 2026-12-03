@@ -5,6 +5,7 @@ import type { Activity, ActivityAction, ActorKind } from "@/server/db/schema";
 import type { Actor } from "@/server/http";
 import { newId } from "@/editor/collab/shared";
 import { readReplySuggestionDecision } from "@/editor/collab/comments";
+import { parseAgentMentions } from "@/editor/collab/mentions";
 import { META_KEY, TEXT_KEY } from "@/server/collab/seed";
 import type { CollabClaims } from "@/server/collab/token";
 import { noteTypist, wakeDocument } from "@/server/agent-events";
@@ -330,7 +331,10 @@ export function watchDocumentActivity(doc: Y.Doc, docId: string): () => Promise<
             if (get("editedAt")) continue;
             const body = get("body");
             const author = activityActorFromCollab(get("authorId") as string | undefined, get("authorName") as string | undefined);
-            void recordActivity(docId, author.id ? author : byOrigin, "comment.reply", { threadId, replyId: get("id"), quote: clip(typeof body === "string" ? body : "") }).catch(log("reply"));
+            const text = typeof body === "string" ? body : "";
+            // `quote` is clipped; agent watchers need to know from the full body whether the reply @mentions an agent.
+            const namesAgent = parseAgentMentions(text).length > 0 ? { namesAgent: true } : {};
+            void recordActivity(docId, author.id ? author : byOrigin, "comment.reply", { threadId, replyId: get("id"), quote: clip(text), ...namesAgent }).catch(log("reply"));
           }
         }
       }

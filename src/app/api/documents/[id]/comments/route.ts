@@ -4,6 +4,7 @@ import { handler, json, readJson, requireAccess, HttpError } from "@/server/http
 import { mutateLiveDoc, readLiveDoc } from "@/server/livedoc";
 import { CommentsModel, DecidedSuggestionEditError, isEmoji, type CommentReply, type CommentThread } from "@/editor/collab/comments";
 import { isSuggestionOutdated, parseSuggestionBlock } from "@/editor/collab/suggestion-block";
+import { parseAgentMentions } from "@/editor/collab/mentions";
 import { collabIdentity, recordAgentActivity } from "@/server/agents";
 import { TEXT_KEY } from "@/server/collab/hocuspocus";
 import { notifyReply, notifyResolved, readThread, recordMentions } from "@/server/notifications";
@@ -251,9 +252,12 @@ export const POST = handler(async (req: Request, { params }: Params) => {
       const attached = linkedRequest ? await tail("request-not-attached", () => attachWork(id, linkedRequest, user, { comments: 1, commentIds: createdId ? [createdId] : [] })) : false;
       const link = attached ? { requestId: linkedRequest } : {};
       const quote = clip(body.body);
+      // `quote` is clipped, so record from the full body whether the reply @mentions an agent: agent watchers leave
+      // those to the mention and request events instead of pushing the reply a second time.
+      const namesAgent = parseAgentMentions(body.body ?? "").length > 0 ? { namesAgent: true } : {};
       // A reply, or an `add` folded into the request's thread, is a reply in every respect (activity, work count).
       const repliedTo = body.action === "reply" ? body.threadId : folded;
-      if (repliedTo) await tail("activity-not-recorded", () => recordActivity(id, activityActor(user), "comment.reply", { threadId: repliedTo, replyId: createdId, quote, ...link }));
+      if (repliedTo) await tail("activity-not-recorded", () => recordActivity(id, activityActor(user), "comment.reply", { threadId: repliedTo, replyId: createdId, quote, ...namesAgent, ...link }));
       else await tail("activity-not-recorded", () => recordActivity(id, activityActor(user), "comment.add", { threadId: createdId, quote, ...link }));
     } else if (body.action === "resolve" && body.resolved) {
       await tail("activity-not-recorded", () => recordActivity(id, activityActor(user), "comment.resolve", { threadId: body.threadId }));
