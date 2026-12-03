@@ -215,10 +215,10 @@ describe("GET /api/agent/documents/:id/events — own writes", () => {
       sql`update notification set created_at = (select date_trunc('milliseconds', created_at) + interval '950 microseconds' from notification where ref_id = 'sub-ms-mention') where ref_id = 'same-ms-mention'`,
     );
     const late = await watch(`?since=${again.cursor}`);
-    expect(late.events.filter((e) => e.type === "mention").map((e) => (e as { refId: string }).refId)).toEqual(["same-ms-mention"]);
+    expect(late.events.filter((e) => e.type === "mention").map((e) => (e as unknown as { refId: string }).refId)).toEqual(["same-ms-mention"]);
     expect((await watch(`?since=${late.cursor}`)).events).toEqual([]);
     const lateInbox = (await (await asAgent(() => GET_ALL_EVENTS(req(`/api/agent/events?since=${next.cursor}`)))).json()) as Page;
-    expect(lateInbox.events.filter((e) => e.type === "mention").map((e) => (e as { refId: string }).refId)).toEqual(["same-ms-mention"]);
+    expect(lateInbox.events.filter((e) => e.type === "mention").map((e) => (e as unknown as { refId: string }).refId)).toEqual(["same-ms-mention"]);
   });
 
   it("parses includeSelf and explains content changes from recorded writes", () => {

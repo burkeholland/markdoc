@@ -458,7 +458,7 @@ export async function sendTestWebhook(userId: string, id: string): Promise<Deliv
 // --- Dispatcher --------------------------------------------------------------
 
 function startCursor(sinceMs: number): string {
-  return encodeCursor({ a: sinceMs, ids: [], n: sinceMs, r: sinceMs, h: null });
+  return encodeCursor({ a: sinceMs, ids: [], n: sinceMs, ni: null, r: sinceMs, ri: null, h: null });
 }
 
 function wants(hook: schema.Webhook, event: AgentEvent): boolean {
