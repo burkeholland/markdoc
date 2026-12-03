@@ -101,7 +101,7 @@
     "remark-rehype": "^11.1.2",
     "unicode-segmenter": "0.17.3",
     "unified": "^11.0.5",
-    "ws": "^8.21.3",
+    "ws": "^8.23.0",
     "y-codemirror.next": "^0.3.6",
     "y-indexeddb": "^9.0.12",
     "y-protocols": "^1.0.7",
