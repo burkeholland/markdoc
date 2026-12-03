@@ -643,7 +643,7 @@ test("asks for the address and key in the canvas when they are not set, and keep
       if (req.headers.authorization === "Bearer mdk_echo-secret") return json({ error: "Bad token mdk_echo-secret" }, 500);
       if (req.headers.authorization === "Bearer mdk_hang") return;
       if (req.headers.authorization !== `Bearer ${key}`) return json({ error: "Invalid token" }, 401);
-      if (url.pathname === "/api/documents/doc-2") return json({ error: "Forbidden" }, 403);
+      if (url.pathname === "/api/documents/doc-2") return json({ error: "Document not found" }, 404);
       if (url.pathname === "/api/me") return json({ user: { login: "burke" }, agent: "Copilot app", agentMention: { slug: "Copilot-app", unique: true } });
       if (url.pathname === "/api/documents/doc-1") return json({ document: { id: "doc-1", title: "Launch plan" } });
       if (url.pathname === "/api/agent/documents/doc-1/presence") return json({ ok: true });

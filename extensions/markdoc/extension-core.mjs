@@ -588,7 +588,8 @@ function setupErrorMessage(error, { closed }) {
   if (/^Markdoc \w+ \S+ failed \((401|403)\)/.test(message)) {
     return "Markdoc did not accept that access key for this document; check that you copied all of it and that it has not expired or been revoked";
   }
-  if (/^Markdoc \w+ \S+ failed \(404\)/.test(message)) return "Markdoc could not find this document at that address";
+  // A key limited to other documents gets 404 here, as if the document did not exist.
+  if (/^Markdoc \w+ \S+ failed \(404\)/.test(message)) return "Markdoc could not open this document with that key; check the address and that the key is for this document";
   if (/^MARKDOC_TOKEN (must be an API token|needs a unique @mention name)/.test(message)) return message;
   if (error?.name === "TypeError") return "Could not reach Markdoc at that address";
   return SETUP_FALLBACK_ERROR;
@@ -1299,7 +1300,7 @@ export async function startMarkdocExtension({
         return await openDocument(ctx.instanceId, documentId, config);
       } catch (error) {
         // A key entered in the form may be expired, revoked, or limited to another document; ask for a new one.
-        if (config !== connectedConfig || !/\((401|403)\)/.test(error instanceof Error ? error.message : "")) throw error;
+        if (config !== connectedConfig || !/^Markdoc \w+ \S+ failed \((401|403|404)\)/.test(error instanceof Error ? error.message : "")) throw error;
         connectedConfig = null;
         return openSetup(ctx.instanceId, documentId, {
           prefill: config.origin,
