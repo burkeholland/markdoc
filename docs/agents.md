@@ -140,7 +140,7 @@ The canvas also tells Copilot where the person is. The embedded editor posts `ma
 
 ### MCP tools
 
-Twenty-seven tools; every `id` is the document id from the URL `/d/<id>`. Write tools end their reply with `Warnings: <codes>` when the change landed but a follow-up record did not (see the REST section's `warnings` convention); the same array is in `structuredContent.warnings`.
+Twenty-eight tools; every `id` is the document id from the URL `/d/<id>`. Write tools end their reply with `Warnings: <codes>` when the change landed but a follow-up record did not (see the REST section's `warnings` convention); the same array is in `structuredContent.warnings`.
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
@@ -149,6 +149,7 @@ Twenty-seven tools; every `id` is the document id from the URL `/d/<id>`. Write 
 | `markdoc_search_documents` | `query` (2–200 chars), `limit?` (1–100, default 20) | Find documents by title or body text (case-insensitive; title matches rank first); each hit has a `snippet` around the first content match (`null` when only the title matched). |
 | `markdoc_create_document` | `title?`, `content?`, `template?` (one of `content` / `template` is required) | New document from Markdown or from a template id (`blank`, `meeting-notes`, `project-readme`, `design-doc`, `weekly-status`, `blog-post`, `decision-record`, `checklist`; it fills `title` and `content` when they are omitted); returns the id and the URL to open in the browser. |
 | `markdoc_import_text` | `content` (≤ 2 MB), `format?: markdown \| text \| html` (default `markdown`), `title?` | New document from a string: Markdown or plain text as-is, HTML converted to GFM Markdown (sanitised). Title from front matter, the first heading or `<title>` unless given. Returns the URL and any `warnings`. |
+| `markdoc_upload_image` | `id`, `filename`, `mime`, `base64`, `alt?` | Upload one PNG, JPEG, GIF, WebP or SVG to an existing document. Send standard padded base64 (no path, data URL prefix or whitespace); the image must be at most 5 MiB before encoding and the entire HTTP request at most 8 MiB. Requires a full-access key with edit access. Returns the document-scoped asset `url`, ready-to-insert `markdown`, and any `warnings`. Upload does not edit the document; use `markdoc_suggest` or `markdoc_append` to insert the snippet. |
 | `markdoc_list_templates` | | The template ids `markdoc_create_document` accepts, with names and descriptions. |
 | `markdoc_duplicate_document` | `id` | "Make a copy": a new document you own, titled *Copy of …*, with the current clean text and images (pending suggestions dropped, comments not copied). Always a Markdoc document, even when the source lives on GitHub. |
 | `markdoc_delete_document` | `id`, `permanent?` | Move a document you own to the trash (restorable for 30 days). `permanent: true` deletes it for good (also one already in the trash). |

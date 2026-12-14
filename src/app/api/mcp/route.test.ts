@@ -2,6 +2,7 @@ import { createServer, type Server } from "node:http";
 import { describe, expect, it, beforeAll, vi } from "vitest";
 
 import { hasConnected } from "@/lib/agent-keys";
+import { PNG, pngOfSize } from "@/server/assets.fixtures";
 
 process.env.PGLITE_DATA_DIR = "memory://";
 process.env.AUTH_SECRET = "test-secret-test-secret-test-secret";
@@ -20,6 +21,9 @@ vi.mock("next/headers", () => ({ headers: async () => requestHeaders }));
 const { getDb, schema } = await import("@/server/db");
 const { createApiToken, listApiTokens } = await import("@/server/tokens");
 const { GET, POST, DELETE } = await import("./route");
+const { POST: uploadAsset } = await import("../documents/[id]/assets/route");
+const { GET: readAsset } = await import("../assets/[id]/route");
+const { MAX_ASSET_BYTES } = await import("@/server/assets");
 const { mcpActivityIn } = await import("./activity");
 const { listToolNames } = await import("../../../../mcp/tools.mjs");
 const { mcpRestOrigin } = await import("@/server/mcp-origin");
@@ -131,6 +135,63 @@ describe("/api/mcp records MCP activity on the token (Settings checklist)", () =
 });
 
 describe("/api/mcp", () => {
+  it("uploads a 5 MiB image through the real asset route and returns Markdown and a readable asset", async () => {
+    const id = "mcp-image-doc";
+    const db = await getDb();
+    await db.insert(schema.documents).values({ id, title: "MCP image", ownerId: userId, content: "Unchanged." });
+    const commentToken = (await createApiToken(userId, "MCP comment", { scope: "comment" })).token;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const req = new Request(input, init);
+      expect(new URL(req.url).pathname).toBe(`/api/documents/${id}/assets`);
+      requestHeaders = req.headers;
+      return uploadAsset(req, { params: Promise.resolve({ id }) });
+    });
+    const upload = async (base64: string, key = token) => {
+      const res = await call("POST", {
+        headers: { "Content-Type": "application/json", Accept: MCP_ACCEPT, ...bearer(key) },
+        body: rpc("tools/call", {
+          name: "markdoc_upload_image",
+          arguments: { id, filename: "Diagram #1.png", mime: "image/png", base64, alt: "Diagram [draft]\nfor review" },
+        }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json() as { result: { isError?: boolean; content: { text: string }[]; structuredContent?: { id: string; url: string; markdown: string } } }).result;
+    };
+    try {
+      const refused = await upload(Buffer.from(PNG).toString("base64"), commentToken);
+      expect(refused.isError).toBe(true);
+      expect(refused.content[0].text).toMatch(/403.*comment-scoped/);
+      fetchSpy.mockClear();
+
+      for (const [invalid, message] of [
+        ["AQI=!", /valid standard base64/],
+        [Buffer.alloc(MAX_ASSET_BYTES + 1).toString("base64"), /5 MiB/],
+      ] as const) {
+        const result = await upload(invalid);
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toMatch(message);
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      const png = pngOfSize(MAX_ASSET_BYTES);
+      const result = await upload(Buffer.from(png).toString("base64"));
+      expect(result.isError).toBeFalsy();
+      const asset = result.structuredContent!;
+      expect(asset).toMatchObject({
+        url: `/api/assets/${asset.id}`, name: "Diagram-#1.png", mime: "image/png", size: MAX_ASSET_BYTES,
+        alt: "Diagram [draft] for review", markdown: `![Diagram \\[draft\\] for review](${asset.url})`,
+      });
+      expect(result.content[0].text).toContain(asset.markdown);
+      requestHeaders = new Headers(bearer(token));
+      const image = await readAsset(new Request(new URL(asset.url, URL_), { headers: requestHeaders }), { params: Promise.resolve({ id: asset.id }) });
+      expect(image.status).toBe(200);
+      expect(image.headers.get("content-type")).toContain("image/png");
+      expect(Buffer.from(await image.arrayBuffer()).equals(png)).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it.each(["development", "production"] as const)("uses a loopback callback when canonical origins are absent in %s", (nodeEnv) => {
     expect(mcpRestOrigin({ NODE_ENV: nodeEnv, PORT: "3812" })).toBe("http://127.0.0.1:3812");
   });
@@ -174,7 +235,6 @@ describe("/api/mcp", () => {
     const body = (await res.json()) as { name: string; version: string; tools: number; docs: string; auth: string };
     expect(body.name).toBe("markdoc");
     expect(body.tools).toBe(listToolNames().length);
-    expect(body.tools).toBe(27);
     expect(body.docs).toContain("docs/agents");
     expect(body.auth).toContain("Authorization: Bearer <token>");
     expect(body.auth).toContain("AI agents → Create access key");
