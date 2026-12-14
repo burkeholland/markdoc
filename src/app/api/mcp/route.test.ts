@@ -276,6 +276,26 @@ describe("/api/mcp", () => {
     }
   });
 
+  it("accepts a full-sized image and escapes brackets in the returned alt text", async () => {
+    const bytes = Buffer.alloc(5 * 1024 * 1024, 7);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({ id: "asset1", url: "/api/assets/asset1", name: "chart].png", mime: "image/png", size: bytes.length, alt: "chart]" }), {
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    try {
+      const res = await call("POST", {
+        headers: { "Content-Type": "application/json", Accept: MCP_ACCEPT, ...bearer(token) },
+        body: rpc("tools/call", { name: "markdoc_upload_image", arguments: { id: "doc1", name: "chart].png", mime: "image/png", dataBase64: bytes.toString("base64") } }),
+      });
+      const body = (await res.json()) as { result: { structuredContent: { markdown: string }; isError?: boolean } };
+      expect(body.result.isError).toBeFalsy();
+      expect(body.result.structuredContent.markdown).toBe("![chart\\]](http://192.168.0.10:3700/api/assets/asset1)");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it("rejects malformed image base64 before sending a request", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("unexpected request", { status: 500 }));
     try {

@@ -92,7 +92,7 @@ const ok = (text, structured) => ({ content: [{ type: "text", text }], ...(struc
 const MAX_IMAGE_BASE64_LENGTH = 7_000_000;
 
 function decodeBase64Image(value) {
-  if (!value || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+  if (!value || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) {
     throw new Error("`dataBase64` must be a non-empty base64-encoded image.");
   }
   const bytes = Buffer.from(value, "base64");
@@ -299,7 +299,8 @@ export function registerTools(server, client) {
       const bytes = decodeBase64Image(dataBase64);
       const uploaded = await uploadImage(id, name ?? "image", mime, bytes);
       const url = new URL(uploaded.url, baseUrl).toString();
-      const markdown = `![${uploaded.alt}](${url})`;
+      const alt = String(uploaded.alt ?? "").replace(/\r?\n|\r/g, " ").replace(/[\\\[\]]/g, "\\$&");
+      const markdown = `![${alt}](${url})`;
       return ok(`Uploaded "${uploaded.name}" to ${id}. Image URL: ${url}\nEmbed it as ${markdown}${warn(uploaded)}`, { ...uploaded, url, markdown });
     },
   );
