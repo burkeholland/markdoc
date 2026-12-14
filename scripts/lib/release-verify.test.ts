@@ -235,8 +235,8 @@ const BASELINE_HEADERS: Record<string, string> = {
   "permissions-policy": "camera=(), microphone=(), geolocation=()",
 };
 
-/** What production's `GET /api/mcp` answers (src/app/api/mcp/route.ts): 27 tools at revision 29. */
-const MCP_CARD: Record<string, unknown> = { name: "markdoc", version: "0.1.0", transport: "streamable-http", tools: 27, docs: "https://release.example/docs/agents.md", auth: "Authorization: ****** — create one at /settings" };
+/** What production's `GET /api/mcp` answers (src/app/api/mcp/route.ts): 28 tools at revision 29. */
+const MCP_CARD: Record<string, unknown> = { name: "markdoc", version: "0.1.0", transport: "streamable-http", tools: 28, docs: "https://release.example/docs/agents.md", auth: "Authorization: ****** — create one at /settings" };
 /** Next's HTML 404 page: what an unknown `/api/*` path answers once the `[...rest]` catch-all is gone from the build. */
 const HTML_404 = `<!DOCTYPE html><html lang="en"><head><meta charSet="utf-8"/><meta name="viewport" content="width=device-width"/><title>404: This page could not be found.</title></head><body><div style="font-family:system-ui"><h1>404</h1><h2>This page could not be found.</h2></div></body></html>`;
 
@@ -496,11 +496,11 @@ describe("runReleaseVerify against an in-process origin", () => {
 
   describe("api:404 and mcp:alive", () => {
     const PASS_404 = /^GET \/api\/nonexistent-[0-9a-z]{8}: status 404, rtt \d+ ms, application\/json, JSON \{ error, path \} echoing the path$/;
-    const PASS_MCP = /^GET \/api\/mcp: status 200, rtt \d+ ms, name=markdoc tools=27 version=0\.1\.0$/;
+    const PASS_MCP = /^GET \/api\/mcp: status 200, rtt \d+ ms, name=markdoc tools=28 version=0\.1\.0$/;
     /** The quoted body excerpt of a failure detail, decoded. */
     const excerptOf = (detail: string): string => JSON.parse(detail.match(/body(?: is not JSON:)? ("(?:[^"\\]|\\.)*")/)![1]) as string;
 
-    it("both pass on the fixture: the catch-all echoes the random path as JSON, the card says markdoc with 27 tools", async () => {
+    it("both pass on the fixture: the catch-all echoes the random path as JSON, the card says markdoc with 28 tools", async () => {
       const report = await runReleaseVerify({ base: site.url, sha: SHA }, io({}, null));
       expect(row(report.checks, "api:404")).toEqual({ name: "api:404", status: "pass", detail: expect.stringMatching(PASS_404) });
       expect(row(report.checks, "mcp:alive")).toEqual({ name: "mcp:alive", status: "pass", detail: expect.stringMatching(PASS_MCP) });
@@ -605,11 +605,11 @@ describe("runReleaseVerify against an in-process origin", () => {
       try {
         site.mcp = { ...MCP_CARD, name: "other" };
         const other = await runReleaseVerify({ base: site.url, sha: SHA }, io({}, null));
-        expect(row(other.checks, "mcp:alive")).toMatchObject({ status: "fail", detail: expect.stringMatching(/^GET \/api\/mcp: status 200, rtt \d+ ms, name=other tools=27 version=0\.1\.0; name="other" \(expected "markdoc"\)$/) });
+        expect(row(other.checks, "mcp:alive")).toMatchObject({ status: "fail", detail: expect.stringMatching(/^GET \/api\/mcp: status 200, rtt \d+ ms, name=other tools=28 version=0\.1\.0; name="other" \(expected "markdoc"\)$/) });
         expect(other.summary.failed).toBe(1);
         site.mcp = { ...MCP_CARD, transport: "sse" };
         const sse = await runReleaseVerify({ base: site.url, sha: SHA }, io({}, null));
-        expect(row(sse.checks, "mcp:alive")).toMatchObject({ status: "fail", detail: expect.stringMatching(/ name=markdoc tools=27 version=0\.1\.0; transport="sse" \(expected "streamable-http"\)$/) });
+        expect(row(sse.checks, "mcp:alive")).toMatchObject({ status: "fail", detail: expect.stringMatching(/ name=markdoc tools=28 version=0\.1\.0; transport="sse" \(expected "streamable-http"\)$/) });
         site.mcp = { version: "0.1.0" };
         const bare = await runReleaseVerify({ base: site.url, sha: SHA }, io({}, null));
         expect(row(bare.checks, "mcp:alive").detail).toMatch(/ name=\? tools=\? version=0\.1\.0; name=absent \(expected "markdoc"\); tools=absent \(expected a number > 0\); transport=absent \(expected "streamable-http"\)$/);
@@ -889,7 +889,7 @@ describe("runReleaseVerify against an in-process origin", () => {
       expect(result.stdout).toContain("| collab:idle | pass |");
       expect(result.stdout).toContain("| collab:reject | pass |");
       expect(result.stdout).toMatch(/\| api:404 \| pass \| GET \/api\/nonexistent-[0-9a-z]{8}: status 404, rtt \d+ ms, application\/json, JSON \{ error, path \} echoing the path \|/);
-      expect(result.stdout).toMatch(/\| mcp:alive \| pass \| GET \/api\/mcp: status 200, rtt \d+ ms, name=markdoc tools=27 version=0\.1\.0 \|/);
+      expect(result.stdout).toMatch(/\| mcp:alive \| pass \| GET \/api\/mcp: status 200, rtt \d+ ms, name=markdoc tools=28 version=0\.1\.0 \|/);
       expect(result.stdout).toContain("| headers | pass | GET /login, /api/health, main-abc.js: 5 + 4 + 1 headers as expected (HSTS not expected over http) |");
       expect(result.stdout.trim().split("\n").at(-1)).toBe("release-verify: 14 passed, 0 failed, 0 warned, 1 skipped");
       expect(result.code).toBe(0);

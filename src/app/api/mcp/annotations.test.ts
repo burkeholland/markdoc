@@ -30,6 +30,7 @@ const DESTRUCTIVE_SET = ["markdoc_replace_content", "markdoc_review_suggestions"
 const ADDITIVE_SET = [
   "markdoc_create_document",
   "markdoc_import_text",
+  "markdoc_upload_image",
   "markdoc_append",
   "markdoc_suggest",
   "markdoc_comment",
@@ -71,10 +72,10 @@ describe("MCP tool annotations", () => {
     await client?.close();
   });
 
-  it("the three sets cover all 27 tools exactly once", () => {
+  it("the three sets cover all 28 tools exactly once", () => {
     const all = [...READ_SET, ...ADDITIVE_SET, ...DESTRUCTIVE_SET];
     expect(new Set(all).size).toBe(all.length);
-    expect(all.length).toBe(27);
+    expect(all.length).toBe(28);
     expect([...all].sort()).toEqual([...listToolNames()].sort());
   });
 

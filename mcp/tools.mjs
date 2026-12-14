@@ -15,6 +15,7 @@ export const INSTRUCTIONS = [
   "Markdoc is a collaborative Markdown editor: people and agents write the same document in real time, with comments, tracked suggestions and version history.",
   "Use markdoc_create_document to start a document people can open in their browser and edit with you in real time;",
   "always give the user the returned URL.",
+  "Use markdoc_upload_image to upload an image and get its Markdoc URL for embedding in Markdown.",
   "markdoc_suggest is the preferred way to change text: suggestions show up as tracked changes the humans review and accept or reject in the app.",
   "Use markdoc_replace_content only when the user explicitly asks you to rewrite the document in place, and always pass the hash from markdoc_read_document as ifContentHash so you never overwrite what a person typed while you worked.",
   "Use markdoc_comments to read feedback left for you and markdoc_comment to reply.",
@@ -45,7 +46,7 @@ export function createClient({ baseUrl, publicUrl = baseUrl, token, fetch: fetch
   const base = baseUrl.replace(/\/$/, "");
   const publicBase = publicUrl.replace(/\/$/, "");
   const authorization = ["Bearer", token].join(" ");
-  async function request(method, path, body) {
+  async function request(method, path, body, contentType = "application/json") {
     // IDs are interpolated into paths; refuse dot segments and encoded separators so an ID cannot reach another resource.
     const pathname = path.split(/[?#]/)[0];
     if (pathname.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment)) || /\\|%2f|%5c/i.test(pathname)) {
@@ -53,8 +54,8 @@ export function createClient({ baseUrl, publicUrl = baseUrl, token, fetch: fetch
     }
     const res = await fetchImpl(base + path, {
       method,
-      headers: { Authorization: authorization, "Content-Type": "application/json", Accept: "application/json, text/markdown" },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { Authorization: authorization, "Content-Type": contentType, Accept: "application/json, text/markdown" },
+      body: body === undefined ? undefined : contentType === "application/json" ? JSON.stringify(body) : body,
     });
     const text = await res.text();
     if (!res.ok) {
@@ -82,10 +83,22 @@ export function createClient({ baseUrl, publicUrl = baseUrl, token, fetch: fetch
     put: (path, body) => request("PUT", path, body),
     patch: (path, body) => request("PATCH", path, body),
     delete: (path) => request("DELETE", path),
+    uploadImage: ({ id, name, mime, bytes }) => request("POST", `/api/documents/${id}/assets?name=${encodeURIComponent(name)}`, bytes, mime),
   };
 }
 
 const ok = (text, structured) => ({ content: [{ type: "text", text }], ...(structured ? { structuredContent: structured } : {}) });
+
+const MAX_IMAGE_BASE64_LENGTH = 7_000_000;
+
+function decodeBase64Image(value) {
+  if (!value || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+    throw new Error("`dataBase64` must be a non-empty base64-encoded image.");
+  }
+  const bytes = Buffer.from(value, "base64");
+  if (bytes.toString("base64") !== value) throw new Error("`dataBase64` must be valid canonical base64.");
+  return new Uint8Array(bytes);
+}
 
 /**
  * The REST write routes answer 2xx + top-level `warnings: string[]` (`version-not-saved`, `activity-not-recorded`,
@@ -165,6 +178,7 @@ export function registerTools(server, client) {
   };
   const baseUrl = client?.publicUrl ?? client?.baseUrl ?? "";
   const api = (method, path, body) => client.request(method, path, body);
+  const uploadImage = (id, name, mime, bytes) => client.uploadImage({ id, name, mime, bytes });
   const docUrl = (id) => `${baseUrl}/d/${id}`;
 
   tool(
@@ -265,6 +279,28 @@ export function registerTools(server, client) {
       const [document] = documents;
       const warn = document.warnings.length ? ` Warnings: ${document.warnings.join("; ")}` : "";
       return ok(`Imported "${document.title}" (id ${document.id}). Open it: ${docUrl(document.id)}${warn}`, { ...document, url: docUrl(document.id) });
+    },
+  );
+
+  tool(
+    "markdoc_upload_image",
+    {
+      title: "Upload image",
+      description: "Upload a PNG, JPEG, GIF, WebP or SVG image to a document from base64-encoded bytes. Returns the absolute Markdoc asset URL and Markdown for embedding it.",
+      inputSchema: {
+        id: z.string().describe("Document id (from the URL /d/<id>)"),
+        name: z.string().max(120).optional().describe("Image filename, including its extension"),
+        mime: z.enum(["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"]).describe("Image MIME type"),
+        dataBase64: z.string().min(1).max(MAX_IMAGE_BASE64_LENGTH).describe("Image bytes encoded as standard base64 (maximum image size 5 MB)"),
+      },
+      annotations: ADDITIVE,
+    },
+    async ({ id, name, mime, dataBase64 }) => {
+      const bytes = decodeBase64Image(dataBase64);
+      const uploaded = await uploadImage(id, name ?? "image", mime, bytes);
+      const url = new URL(uploaded.url, baseUrl).toString();
+      const markdown = `![${uploaded.alt}](${url})`;
+      return ok(`Uploaded "${uploaded.name}" to ${id}. Image URL: ${url}\nEmbed it as ${markdown}${warn(uploaded)}`, { ...uploaded, url, markdown });
     },
   );
 
