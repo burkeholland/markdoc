@@ -11,11 +11,17 @@ import { z } from "zod";
 
 export const SERVER_INFO = { name: "markdoc", version: "0.1.0" };
 
+// Mirrors MAX_IMAGE_BYTES in src/lib/image-limits.ts; stdio also runs directly in Node.
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_BASE64_LENGTH = 4 * Math.ceil(MAX_IMAGE_BYTES / 3);
+const IMAGE_SIZE_MESSAGE = "Images must be 5 MiB (5,242,880 bytes) or smaller before base64 encoding.";
+
 export const INSTRUCTIONS = [
   "Markdoc is a collaborative Markdown editor: people and agents write the same document in real time, with comments, tracked suggestions and version history.",
   "Use markdoc_create_document to start a document people can open in their browser and edit with you in real time;",
   "always give the user the returned URL.",
   "markdoc_suggest is the preferred way to change text: suggestions show up as tracked changes the humans review and accept or reject in the app.",
+  "Use markdoc_upload_image to store an image for a document, then insert or suggest the returned Markdown to embed it.",
   "Use markdoc_replace_content only when the user explicitly asks you to rewrite the document in place, and always pass the hash from markdoc_read_document as ifContentHash so you never overwrite what a person typed while you worked.",
   "Use markdoc_comments to read feedback left for you and markdoc_comment to reply.",
   "When asked to review a document, call markdoc_review: a summary, a verdict and one comment per finding, each quoting the exact text and proposing a rewrite in a ```suggestion block the humans accept with one click.",
@@ -45,7 +51,7 @@ export function createClient({ baseUrl, publicUrl = baseUrl, token, fetch: fetch
   const base = baseUrl.replace(/\/$/, "");
   const publicBase = publicUrl.replace(/\/$/, "");
   const authorization = ["Bearer", token].join(" ");
-  async function request(method, path, body) {
+  async function request(method, path, body, contentType = "application/json") {
     // IDs are interpolated into paths; refuse dot segments and encoded separators so an ID cannot reach another resource.
     const pathname = path.split(/[?#]/)[0];
     if (pathname.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment)) || /\\|%2f|%5c/i.test(pathname)) {
@@ -53,8 +59,8 @@ export function createClient({ baseUrl, publicUrl = baseUrl, token, fetch: fetch
     }
     const res = await fetchImpl(base + path, {
       method,
-      headers: { Authorization: authorization, "Content-Type": "application/json", Accept: "application/json, text/markdown" },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { Authorization: authorization, "Content-Type": contentType, Accept: "application/json, text/markdown" },
+      body: contentType === "application/json" ? JSON.stringify(body) : body,
     });
     const text = await res.text();
     if (!res.ok) {
@@ -265,6 +271,33 @@ export function registerTools(server, client) {
       const [document] = documents;
       const warn = document.warnings.length ? ` Warnings: ${document.warnings.join("; ")}` : "";
       return ok(`Imported "${document.title}" (id ${document.id}). Open it: ${docUrl(document.id)}${warn}`, { ...document, url: docUrl(document.id) });
+    },
+  );
+
+  tool(
+    "markdoc_upload_image",
+    {
+      title: "Upload image",
+      description: "Store a PNG, JPEG, GIF, WebP or SVG image (up to 5 MiB before base64 encoding) for an existing document and return its asset URL and Markdown. Requires a full-access key and edit access to the document. Does not change the document text.",
+      inputSchema: {
+        id: z.string().min(1).max(200).describe("Document ID"),
+        filename: z.string().trim().min(1).max(255).describe("Image filename, including its extension"),
+        mime: z.string().max(64).regex(/^image\/[a-z0-9.+-]+$/).describe("Image MIME type, such as image/png"),
+        base64: z.string().min(1).max(MAX_IMAGE_BASE64_LENGTH, IMAGE_SIZE_MESSAGE).describe("Standard padded base64 image bytes, not a local path or a data URL"),
+        alt: z.string().max(500).optional().describe("Image description for Markdown; defaults to the filename without its extension"),
+      },
+      annotations: ADDITIVE,
+    },
+    async ({ id, filename, mime, base64, alt }) => {
+      const bytes = Buffer.from(base64, "base64");
+      if (bytes.toString("base64") !== base64) throw new Error("Provide valid standard base64 image data, without whitespace or a data URL prefix.");
+      if (bytes.length > MAX_IMAGE_BYTES) throw new Error(IMAGE_SIZE_MESSAGE);
+      const path = `/api/documents/${encodeURIComponent(id)}/assets?${new URLSearchParams({ name: filename })}`;
+      const asset = await client.request("POST", path, bytes, mime);
+      const description = (alt ?? asset.alt).replace(/\s+/g, " ").trim();
+      const escapedAlt = description.replace(/[\\[\]&*_<`>~]/g, "\\$&");
+      const markdown = `![${escapedAlt}](${asset.url})`;
+      return ok(`${markdown}\nUploaded an image to ${id}.${warn(asset)}`, { ...asset, alt: description, markdown });
     },
   );
 

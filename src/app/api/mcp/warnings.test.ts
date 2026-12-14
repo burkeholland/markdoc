@@ -26,7 +26,7 @@ const WARNING_TEXT = "Warnings: activity-not-recorded, notification-not-sent.";
 const fakeFetch: typeof fetch = async (input, init) => {
   const url = new URL(String(input));
   const method = init?.method ?? "GET";
-  const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+  const body = typeof init?.body === "string" ? JSON.parse(init.body) : init?.body;
   calls.push({ method, path: url.pathname, body });
   const reply = (status: number, data: unknown) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
   if (url.pathname === "/api/documents" && method === "GET") return reply(200, { documents: [] });
@@ -218,6 +218,18 @@ describe("write tools surface the REST `warnings` in their text and structuredCo
   it("an empty warnings array is treated as none", async () => {
     const res = await call("markdoc_append", { id: "doc-1", markdown: "x" }, { ok: true, contentHash: "d".repeat(64), warnings: [] });
     expect(res.text).not.toContain("Warnings:");
+  });
+
+  it("image upload returns the Markdown and reports a saved upload's activity warning", async () => {
+    const url = "/api/assets/asset-1";
+    const markdown = `![Diagram \\[draft\\]](${url})`;
+    const res = await call("markdoc_upload_image", { id: "doc-1", filename: "Diagram [draft].png", mime: "image/png", base64: "AQI=" },
+      { id: "asset-1", url, alt: "Diagram [draft]", warnings: ["activity-not-recorded"] });
+    expect(res.isError).toBeFalsy();
+    expect(res.text).toContain(markdown);
+    expect(res.text).toContain("Warnings: activity-not-recorded.");
+    expect(res.structuredContent).toMatchObject({ url, markdown, warnings: ["activity-not-recorded"] });
+    expect(calls.at(-1)).toEqual({ method: "POST", path: "/api/documents/doc-1/assets", body: Buffer.from([1, 2]) });
   });
 });
 
