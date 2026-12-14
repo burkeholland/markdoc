@@ -4,8 +4,8 @@ import { fileURLToPath } from "node:url";
 import { listToolNames } from "../../../../mcp/tools.mjs";
 
 /**
- * `docs/agents.md` says how many MCP tools there are in words ("Twenty-seven tools") and lists each
- * one in the tools table; `GET /api/mcp` says it as a number. They drifted once (26 vs 27, #121),
+ * `docs/agents.md` says how many MCP tools there are in words and lists each one in the tools table;
+ * `GET /api/mcp` says the same count as a number. They drifted once (#121),
  * so this pins both to `listToolNames()`.
  */
 const WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];

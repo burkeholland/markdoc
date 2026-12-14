@@ -174,7 +174,7 @@ describe("/api/mcp", () => {
     const body = (await res.json()) as { name: string; version: string; tools: number; docs: string; auth: string };
     expect(body.name).toBe("markdoc");
     expect(body.tools).toBe(listToolNames().length);
-    expect(body.tools).toBe(27);
+    expect(body.tools).toBe(28);
     expect(body.docs).toContain("docs/agents");
     expect(body.auth).toContain("Authorization: Bearer <token>");
     expect(body.auth).toContain("AI agents → Create access key");
@@ -224,6 +224,7 @@ describe("/api/mcp", () => {
     expect(names).toContain("markdoc_read_document");
     expect(names).toContain("markdoc_presence");
     expect(names).toContain("markdoc_watch");
+    expect(names).toContain("markdoc_upload_image");
     // The HTTP transport carries the same annotations as stdio (see annotations.test.ts for the sets).
     for (const t of body.result.tools) {
       expect(typeof t.annotations?.readOnlyHint, `${t.name}.annotations`).toBe("boolean");
@@ -231,6 +232,65 @@ describe("/api/mcp", () => {
     }
     expect(body.result.tools.find((t) => t.name === "markdoc_read_document")?.annotations?.readOnlyHint).toBe(true);
     expect(body.result.tools.find((t) => t.name === "markdoc_suggest")?.annotations?.readOnlyHint).toBe(false);
+  });
+
+  it("uploads base64 image bytes through the document asset endpoint and returns an absolute embed URL", async () => {
+    const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const seen: { url: string; method: string; contentType: string | null; auth: string | null; bytes: number[] }[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      seen.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        contentType: new Headers(init?.headers).get("content-type"),
+        auth: new Headers(init?.headers).get("authorization"),
+        bytes: Array.from(init?.body as Uint8Array),
+      });
+      return new Response(JSON.stringify({ id: "asset1", url: "/api/assets/asset1", name: "chart.png", mime: "image/png", size: bytes.length, alt: "chart" }), {
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    try {
+      const res = await call("POST", {
+        headers: { "Content-Type": "application/json", Accept: MCP_ACCEPT, ...bearer(token) },
+        body: rpc("tools/call", {
+          name: "markdoc_upload_image",
+          arguments: { id: "doc1", name: "chart & diagram.png", mime: "image/png", dataBase64: bytes.toString("base64") },
+        }),
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { result: { content: { text: string }[]; structuredContent: { url: string; markdown: string }; isError?: boolean } };
+      expect(body.result.isError).toBeFalsy();
+      expect(body.result.structuredContent.url).toBe("http://192.168.0.10:3700/api/assets/asset1");
+      expect(body.result.structuredContent.markdown).toBe("![chart](http://192.168.0.10:3700/api/assets/asset1)");
+      expect(seen).toEqual([
+        {
+          url: "http://127.0.0.1:3700/api/documents/doc1/assets?name=chart%20%26%20diagram.png",
+          method: "POST",
+          contentType: "image/png",
+          auth: ["Bearer", token].join(" "),
+          bytes: Array.from(bytes),
+        },
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("rejects malformed image base64 before sending a request", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("unexpected request", { status: 500 }));
+    try {
+      const res = await call("POST", {
+        headers: { "Content-Type": "application/json", Accept: MCP_ACCEPT, ...bearer(token) },
+        body: rpc("tools/call", { name: "markdoc_upload_image", arguments: { id: "doc1", mime: "image/png", dataBase64: "%%%=" } }),
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { result: { isError?: boolean; content: { text: string }[] } };
+      expect(body.result.isError).toBe(true);
+      expect(body.result.content[0].text).toContain("base64");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("initialize advertises the markdoc server and its instructions", async () => {
