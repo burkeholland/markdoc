@@ -1136,6 +1136,27 @@ describe("locked tarballs (#2297)", () => {
     expect(lock.packages["node_modules/cross-spawn"]?.version).toMatch(/^7\.(?:[1-9]\d*)\.\d+$/);
   });
 
+  it("locks patched versions of cross-spawn and the typescript-estree minimatch override", async () => {
+    const lock = JSON.parse(await fs.readFile(new URL("../../package-lock.json", import.meta.url), "utf8")) as {
+      packages: Record<string, { version?: string }>;
+    };
+    const atLeast = (version: string | undefined, minimum: string) => {
+      if (!version) return false;
+      const actual = version.split(".").map(Number);
+      const floor = minimum.split(".").map(Number);
+      for (let index = 0; index < floor.length; index += 1) {
+        if (actual[index] !== floor[index]) return actual[index] > floor[index];
+      }
+      return true;
+    };
+
+    expect(atLeast(lock.packages["node_modules/cross-spawn"]?.version, "7.1.1")).toBe(true);
+    expect(atLeast(
+      lock.packages["node_modules/@typescript-eslint/typescript-estree/node_modules/minimatch"]?.version,
+      "11.0.10",
+    )).toBe(true);
+  });
+
   // The real lock, so that a pull request that changes package-lock.json finds out here and not at the next
   // release. The failure lists each refused entry with its reason.
   it("accepts every entry of this repository's package-lock.json", async () => {
