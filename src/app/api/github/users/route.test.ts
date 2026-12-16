@@ -235,21 +235,20 @@ describe("searchUsers()", () => {
       const start = new Date(Date.now() + USER_SEARCH_LIMITED_LOG_INTERVAL_MS * 3);
       vi.setSystemTime(start);
       const resetSeconds = Math.floor(start.getTime() / 1000) + 42;
+      const firstLog = `[github] user search rate-limited (HTTP 403), resets at ${new Date(resetSeconds * 1000).toISOString()}`;
 
       expect(await searchUsers(throttled(403, { "x-ratelimit-reset": String(resetSeconds) }), "secretprefix")).toEqual({ users: [], limited: true });
       expect(await searchUsers(throttled(429), "secretprefix")).toEqual({ users: [], limited: true });
       vi.setSystemTime(start.getTime() + USER_SEARCH_LIMITED_LOG_INTERVAL_MS - 1);
       expect(await searchUsers(throttled(429), "secretprefix")).toEqual({ users: [], limited: true });
-      expect(warn.mock.calls).toEqual([[
-        `[github] user search rate-limited (HTTP 403), resets at ${new Date(resetSeconds * 1000).toISOString()}`,
-      ]]);
+      expect(warn.mock.calls).toEqual([[firstLog]]);
 
       // The window has passed: one more line, this time without a reset header (and without a fake one).
       vi.setSystemTime(start.getTime() + USER_SEARCH_LIMITED_LOG_INTERVAL_MS);
       expect(await searchUsers(throttled(429, { "x-ratelimit-remaining": "0" }), "secretprefix")).toEqual({ users: [], limited: true });
       expect(await searchUsers(throttled(429, { "x-ratelimit-reset": "not-a-time" }), "secretprefix")).toEqual({ users: [], limited: true });
       expect(warn.mock.calls).toEqual([
-        ["[github] user search rate-limited (HTTP 403), resets at 2030-01-01T00:00:42.000Z"],
+        [firstLog],
         ["[github] user search rate-limited (HTTP 429)"],
       ]);
       expect(JSON.stringify(warn.mock.calls)).not.toContain("secretprefix");
