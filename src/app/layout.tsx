@@ -1,8 +1,10 @@
 import type { Metadata, Viewport } from "next";
+import { Suspense } from "react";
 import { Inter, JetBrains_Mono, Fraunces, Instrument_Sans, Source_Serif_4, IBM_Plex_Mono } from "next/font/google";
 import { ThemeBootstrap } from "@/components/theme-bootstrap";
 import { publicOrigin } from "@/server/public-origin";
 import { HydrationMarker } from "@/components/hydration-marker";
+import { PageViewTracker } from "@/components/page-view-tracker";
 import "./globals.css";
 
 const inter = Inter({ variable: "--font-inter", subsets: ["latin"], display: "swap" });
@@ -53,6 +55,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <ThemeBootstrap />
         {children}
         <HydrationMarker />
+        {process.env.NODE_ENV === "production" && <Suspense><PageViewTracker /></Suspense>}
       </body>
     </html>
   );

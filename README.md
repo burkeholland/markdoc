@@ -143,6 +143,7 @@ To sign in with GitHub for real, create an OAuth App (Settings → Developer set
 | `MARKDOC_CANONICAL_HOST` | optional | Bare hostname (e.g. `markdoc.example.com`) the site should be reached on. When set, a top-level `GET`/`HEAD` that arrives on any other host (such as the Container App's default `*.azurecontainerapps.io` name after a custom-domain cutover) is answered `308` to `https://<host>` with the same path and query; `/api/*`, WebSocket upgrades and writes pass through. Unset (the default) changes nothing; an invalid value logs one warning and is ignored. See `docs/custom-domain.md`. |
 | `DATABASE_URL` | in production | Postgres connection string. Missing and blank values fail production startup before PGlite opens or migrates. Omit in development and tests to use PGlite in `.data/pglite`. |
 | `DATABASE_SSL` | optional | Set to `1` to require TLS (Azure PostgreSQL). |
+| `APPLICATIONINSIGHTS_CONNECTION_STRING` | optional | Enables first-party traffic analytics. Set it in the server environment (production: `/etc/markdoc/markdoc.env`), never in a `NEXT_PUBLIC_*` variable or in Git. |
 | `MARKDOC_PRODUCTION_PGLITE` | local/rehearsal only | The exact value `local-rehearsal-only` permits PGlite under `NODE_ENV=production` for `start:local` and the isolated image rehearsal. Other values fail closed, and `PGLITE_DATA_DIR` alone never opts a production process in. Never set this in a deployment. |
 | `MARKDOC_DEMO_AUTH` | test only | `1` adds a **Try the demo account** button that signs in as a fixed `markdoc-demo` user seeded with sample documents (used by automated dogfooding). Honoured only when `NODE_ENV` is `development` or `test`; there is no production override, the server refuses to start with it set in production, and `infra/deploy-vm-image.sh` rejects an env file containing it. |
 | `AUTH_DEV_LOGIN` | dev only | `1` enables the development login (ignored when `NODE_ENV=production`); `force` enables it in production too, only for smoke-testing a local build. |
@@ -152,6 +153,25 @@ To sign in with GitHub for real, create an OAuth App (Settings → Developer set
 | `CHROMIUM_PATH` | optional | Chromium executable for PDF export; Playwright's own download is used when unset. |
 | `DRIZZLE_MIGRATIONS_DIR` | optional | Where startup migrations are read from (default `./drizzle`). |
 | `APP_VERSION` | optional | Reported by `/api/health` (the Dockerfile sets it from the `APP_VERSION` build arg). |
+
+### Traffic analytics
+
+In the `markdoc-logs` Log Analytics workspace, use `AppPageViews` for visits:
+
+```kusto
+AppPageViews
+| where TimeGenerated >= ago(30d) and AppRoleName == "markdoc"
+| summarize PageViews = sum(ItemCount) by Name
+| order by PageViews desc
+```
+
+These are page loads and client-side navigations, not unique visitors. The browser sends
+only the route template, with no cookies or referrer. Known bot and monitor user agents
+are rejected, as are requests without same-origin browser metadata. Bots that mimic a
+normal browser can still be counted; browsers without JavaScript are not counted.
+`AppRequests` is for HTTP status and duration, not visits; it omits `/api/health`, the
+page-view receiver and common static assets. `AppExceptions` records request exception
+types, without raw messages or stacks. Keep Application Insights IP masking enabled.
 
 ## Test it
 

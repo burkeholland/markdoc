@@ -39,6 +39,9 @@ import {
 } from "./request-guards";
 import { sendStartingResponse } from "./starting-page";
 import { attachRequestLog } from "./request-log";
+import { browserPageView, createTrafficAnalytics } from "./traffic-analytics";
+import { requestPath } from "./route-shape";
+import { PAGE_VIEW_ENDPOINT } from "@/lib/traffic-analytics";
 import { serveStaticBrotli } from "./static-brotli";
 import { startGistAutoUpdateWorker, stopGistAutoUpdateWorker } from "@/server/gist-auto-update";
 import { startVideoUploadSweeper, stopVideoUploadSweeper } from "@/server/video-assets";
@@ -190,6 +193,8 @@ const runtime: RuntimeResources = {
   publishing: false,
 };
 
+let analytics: ReturnType<typeof createTrafficAnalytics>;
+
 async function stopRuntimeIntake(): Promise<void> {
   runtime.collabAttachment?.abort();
   // closeHttpIntake (server/request-guards.ts) also destroys the upgrade sockets the server answered
@@ -204,6 +209,7 @@ async function stopRuntimeIntake(): Promise<void> {
   const frameworkFailed = runtime.app
     ? await runtime.app.close().then(() => false, () => true)
     : false;
+  await analytics?.shutdown();
   if (preparationFailed || frameworkFailed || serverResults.some((result) => result.status === "rejected")) {
     throw new Error("HTTP or WebSocket intake did not close");
   }
@@ -312,6 +318,8 @@ function listenWithRetry(
 }
 
 async function main() {
+  analytics = createTrafficAnalytics();
+  globalThis.markdocReportRequestError = analytics?.reportError;
   let requestHandler: ((req: IncomingMessage, res: ServerResponse) => void) | null = null;
   const server = createServer((req, res) => {
     // First, before anything reads the request or writes the response: a client that leaves mid-body or
@@ -408,6 +416,19 @@ async function main() {
     // that path then also produces a `[http] 500 …` line — expected, the two lines answer different
     // questions (what broke vs. which route and how long it took).
     attachRequestLog(req, res);
+    if (requestPath(req.url ?? "") === PAGE_VIEW_ENDPOINT) {
+      if (req.method !== "POST") {
+        res.setHeader("Allow", "POST");
+        res.statusCode = 405;
+      } else {
+        const route = browserPageView(req);
+        if (route) analytics?.trackPageView(route);
+        res.statusCode = 204;
+      }
+      res.setHeader("Cache-Control", "no-store");
+      res.end();
+      return;
+    }
     if (standbyPort > 0 && req.url === STANDBY_TAKEOVER_PATH && req.socket.localPort === standbyPort) {
       if (req.method !== "POST") { res.statusCode = 405; res.end("POST"); return; }
       takeover ??= runTakeover();
@@ -428,11 +449,16 @@ async function main() {
     // Immutable client assets for brotli-capable clients come from the build's `.br` files; everything
     // else (gzip, identity, Range, dev) is Next's as before.
     if (!dev && serveStaticBrotli(req, res, { staticRoot })) return;
-    handle(req, res).catch((err: unknown) => {
-      console.error("[http] request failed", err);
-      if (!res.headersSent) res.statusCode = 500;
-      res.end("internal server error");
-    });
+    const dispatch = () => {
+      handle(req, res).catch((err: unknown) => {
+        analytics?.reportError(err);
+        console.error("[http] request failed", err);
+        if (!res.headersSent) res.statusCode = 500;
+        res.end("internal server error");
+      });
+    };
+    if (analytics) analytics.trackRequest(req, res, dispatch);
+    else dispatch();
   };
   // In standby the same request handler also answers on the loopback side port; closing it after the
   // takeover leaves only :PORT.

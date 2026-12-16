@@ -126,6 +126,11 @@ export const STATIC_SEGMENTS: ReadonlySet<string> = new Set([
   "signin",
   "signout",
   "verify-request",
+  // Copilot OAuth pages and endpoints
+  "connect",
+  "copilot",
+  "authorize",
+  "token",
   // src/app pages: /, /d/[id], /embed/[nonce], /f/[id], /login, /p/[id], /settings
   "d",
   "f",
