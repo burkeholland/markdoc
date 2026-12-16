@@ -111,12 +111,14 @@ describe("GET /api/github/users", () => {
 
   it("answers 200 reason=no-github-token (no users, cached a minute) outside the mock for a user who signed in without GitHub — not a 400 (task #1481)", async () => {
     process.env.GITHUB_MOCK = "0";
+    const token = vi.spyOn(documents, "getGitHubToken").mockResolvedValue(null);
     try {
       const res = await get("?q=oc");
       expect(res.status).toBe(200);
       expect(res.headers.get("cache-control")).toBe("private, max-age=60");
       expect((await res.json()) as Body).toEqual({ users: [], limited: false, reason: "no-github-token" });
     } finally {
+      token.mockRestore();
       process.env.GITHUB_MOCK = "1";
     }
   });
@@ -206,6 +208,7 @@ describe("searchUsers()", () => {
   it("reports a rate-limited search (403 / 429) as `limited` with no users instead of failing", async () => {
     process.env.GITHUB_MOCK = "0";
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + USER_SEARCH_LIMITED_LOG_INTERVAL_MS * 2);
     try {
       for (const status of [403, 429]) {
         expect(await searchUsers(throttled(status), "oct")).toEqual({ users: [], limited: true });
@@ -218,6 +221,7 @@ describe("searchUsers()", () => {
       expect(warn).toHaveBeenCalledTimes(1);
     } finally {
       warn.mockRestore();
+      now.mockRestore();
       process.env.GITHUB_MOCK = "1";
     }
   });
@@ -228,7 +232,7 @@ describe("searchUsers()", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       // Well past whatever an earlier test in this process logged.
-      const start = new Date("2030-01-01T00:00:00.000Z");
+      const start = new Date(Date.now() + USER_SEARCH_LIMITED_LOG_INTERVAL_MS * 3);
       vi.setSystemTime(start);
       const resetSeconds = Math.floor(start.getTime() / 1000) + 42;
 
@@ -236,7 +240,9 @@ describe("searchUsers()", () => {
       expect(await searchUsers(throttled(429), "secretprefix")).toEqual({ users: [], limited: true });
       vi.setSystemTime(start.getTime() + USER_SEARCH_LIMITED_LOG_INTERVAL_MS - 1);
       expect(await searchUsers(throttled(429), "secretprefix")).toEqual({ users: [], limited: true });
-      expect(warn.mock.calls).toEqual([["[github] user search rate-limited (HTTP 403), resets at 2030-01-01T00:00:42.000Z"]]);
+      expect(warn.mock.calls).toEqual([[
+        `[github] user search rate-limited (HTTP 403), resets at ${new Date(resetSeconds * 1000).toISOString()}`,
+      ]]);
 
       // The window has passed: one more line, this time without a reset header (and without a fake one).
       vi.setSystemTime(start.getTime() + USER_SEARCH_LIMITED_LOG_INTERVAL_MS);

@@ -122,6 +122,7 @@ export async function setMigrationFixtureSchemaToVersion15(source: PGlite): Prom
   // metadata to assets.
   await source.query(`DROP TABLE daily_usage`);
   await source.query(`ALTER TABLE "user" DROP COLUMN created_at`);
+  await source.query(`ALTER TABLE document DROP COLUMN list_privacy`);
   await source.query(`DROP TABLE folder_notification`);
   await source.query(`DROP TABLE folder_collaborator`);
   await source.query(`DROP TABLE video_storage_cleanup`);
