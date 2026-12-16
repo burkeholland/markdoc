@@ -47,7 +47,13 @@
     ".next-e2e-startup-59152-55822/types/**/*.ts",
     ".next-e2e-startup-59152-55822/dev/types/**/*.ts",
     ".next-e2e-startup-59152-59544/types/**/*.ts",
-    ".next-e2e-startup-59152-59544/dev/types/**/*.ts"
+    ".next-e2e-startup-59152-59544/dev/types/**/*.ts",
+    ".next-e2e-startup-13188-39889/types/**/*.ts",
+    ".next-e2e-startup-13188-39889/dev/types/**/*.ts",
+    ".next-e2e-startup-13188-41915/types/**/*.ts",
+    ".next-e2e-startup-13188-41915/dev/types/**/*.ts",
+    ".next-e2e-startup-13188-34733/types/**/*.ts",
+    ".next-e2e-startup-13188-34733/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"
