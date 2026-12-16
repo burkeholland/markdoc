@@ -51,7 +51,7 @@ export function createTrafficAnalytics(connectionString = process.env.APPLICATIO
   });
   const logs = new LoggerProvider({
     resource,
-    processors: [new BatchLogRecordProcessor(new AzureMonitorLogExporter(options), { exportTimeoutMillis: 2500 })],
+    processors: [new BatchLogRecordProcessor({ exporter: new AzureMonitorLogExporter(options), exportTimeoutMillis: 2500 })],
   });
   const tracer = traces.getTracer("markdoc-traffic");
   const logger = logs.getLogger("markdoc-traffic");
