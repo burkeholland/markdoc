@@ -1502,7 +1502,7 @@ describe("DialogContent header wrapping", () => {
     expect([...content.childNodes]).toEqual([
       currentHeader, screen.getByTestId("wrapping-input"), screen.getByRole("button", { name: "Continue" }),
     ]);
-    expect(close.className).toBe("icon-btn -mr-2 -mt-1 h-8 w-8 shrink-0");
+    expect(close.className).toBe("icon-btn tap-target relative -mr-2 -mt-1 h-8 w-8 shrink-0");
     expect(close).toHaveAccessibleName("Close");
     expect(close).toBeEnabled();
     expect(close).toHaveAttribute("type", "button");

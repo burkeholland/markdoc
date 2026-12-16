@@ -24,7 +24,7 @@ function key(overrides: Partial<ApiTokenDto> = {}): ApiTokenDto {
     lastUsedAt: null,
     lastMcpSeenAt: null,
     lastMcpCallAt: null,
-    expiresAt: "2026-12-01T12:00:00.000Z",
+    expiresAt: null,
     ...overrides,
   };
 }

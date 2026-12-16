@@ -61,7 +61,11 @@ describe("tokens", () => {
     expect(light["p-font-display"]).toMatch(/^var\(--font-fraunces\),.*serif$/);
     expect(layout).toMatch(/Fraunces\(\{[^}]*variable: "--font-fraunces"[^}]*display: "swap"/);
     expect(layout).not.toMatch(/Inter_Tight|BRAND_BOOT_SCRIPT|@\/lib\/brand/);
-    expect(layout).toContain('localStorage.removeItem("markdoc:brand")');
+  });
+
+  it("clears the removed brand preference during theme bootstrap", () => {
+    const bootstrap = readFileSync(path.resolve(__dirname, "../components/theme-bootstrap.tsx"), "utf8");
+    expect(bootstrap).toContain('localStorage.removeItem("markdoc:brand")');
   });
 
   for (const [name, p] of Object.entries(palettes)) {

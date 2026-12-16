@@ -80,11 +80,11 @@ describe("excerpt (#158)", () => {
       "",
       "- [ ] a task",
     ].join("\n");
-    expect(excerpt(doc)).toBe("The first real sentence, with code and a . a task");
+    expect(excerpt(doc)).toBe("The first real sentence, with code and a . · a task");
   });
 
   it("falls back to heading text when the document has no prose, and is empty for an empty document", () => {
-    expect(excerpt("# Only a title\n\n## And a section\n")).toBe("Only a title And a section");
+    expect(excerpt("# Only a title\n\n## And a section\n")).toBe("Only a title · And a section");
     expect(excerpt("")).toBe("");
     expect(excerpt("\n\n")).toBe("");
   });
