@@ -279,6 +279,7 @@ async function run<T extends unknown[]>(fn: (...args: T) => Promise<Response>, a
     }
     // Anything else is a bug or an infrastructure failure: a driver's message carries the SQL statement
     // and its bound parameters, so it goes to the log only.
+    globalThis.markdocReportRequestError?.(err);
     console.error(err);
     return json({ error: "Unexpected error" }, { status: 500 });
   }

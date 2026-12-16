@@ -18,7 +18,7 @@ const { apiLimiter, RATE_LIMITS, RateLimiter, clientIp, routeClass, REMOTE_ADDR_
 const me = await import("@/app/api/me/route");
 const documents = await import("@/app/api/documents/route");
 const star = await import("@/app/api/documents/[id]/star/route");
-const { handler, json, rateLimitCaller } = await import("@/server/http");
+const { handler, HttpError, json, rateLimitCaller } = await import("@/server/http");
 
 const BASE = "http://localhost:3700";
 const bearer = (value: string) => ["Bear", "er ", value].join("");
@@ -61,6 +61,26 @@ afterEach(() => {
 
 afterAll(() => {
   apiLimiter.reset();
+});
+
+it("reports unexpected wrapped route exceptions without reporting expected HTTP errors", async () => {
+  const report = vi.fn();
+  vi.stubGlobal("markdocReportRequestError", report);
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+  const request = new Request(`${BASE}/api/test`);
+  const unexpected = new TypeError("database request failed");
+  try {
+    const broken = handler<[Request]>(async () => { throw unexpected; });
+    const missing = handler<[Request]>(async () => { throw new HttpError(404, "Not found"); });
+    const response = await broken(request);
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "Unexpected error" });
+    expect((await missing(request)).status).toBe(404);
+    expect(report).toHaveBeenCalledExactlyOnceWith(unexpected);
+  } finally {
+    consoleError.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });
 
 describe("RateLimiter", () => {
