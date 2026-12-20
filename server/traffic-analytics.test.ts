@@ -47,12 +47,6 @@ it("exports one timed request and a correlated exception without raw request or 
   const analytics = createTrafficAnalytics("InstrumentationKey=00000000-0000-0000-0000-000000000001");
   if (!analytics) throw new Error("The fixture must enable analytics");
   const server = createServer((req, res) => analytics.trackRequest(req, res, () => {
-    analytics.setRequestAttributes({
-      "mcp.access_key_id": "key-id",
-      "mcp.client": "Cursor",
-      "mcp.operation": "tools/call",
-      "mcp.tool": "markdoc_whoami",
-    });
     queueMicrotask(() => {
       analytics.reportError(new TypeError("private-id?token=secret from 192.0.2.3"));
       analytics.reportError(new Error("duplicate report"));
@@ -80,10 +74,6 @@ it("exports one timed request and a correlated exception without raw request or 
       "http.response.status_code": 500,
       "http.route": "/d/:id",
       "microsoft.client.ip": "0.0.0.0",
-      "mcp.access_key_id": "key-id",
-      "mcp.client": "Cursor",
-      "mcp.operation": "tools/call",
-      "mcp.tool": "markdoc_whoami",
     },
     events: [{
       name: "exception",

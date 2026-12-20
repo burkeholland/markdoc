@@ -5,7 +5,6 @@ import { ROOT_CONTEXT, SpanKind, SpanStatusCode, type Span } from "@opentelemetr
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { BatchLogRecordProcessor, LoggerProvider } from "@opentelemetry/sdk-logs";
 import { BasicTracerProvider, BatchSpanProcessor } from "@opentelemetry/sdk-trace-base";
-import type { RequestTelemetryAttributes } from "../src/server/request-telemetry";
 import { isPageViewRoute, PAGE_VIEW_ENDPOINT, PAGE_VIEW_ROUTE_HEADER, pageViewRoute } from "../src/lib/traffic-analytics";
 import { requestPath, routeShape } from "./route-shape";
 
@@ -69,9 +68,6 @@ export function createTrafficAnalytics(connectionString = process.env.APPLICATIO
 
   return {
     reportError,
-    setRequestAttributes(attributes: RequestTelemetryAttributes) {
-      current.getStore()?.span.setAttributes(attributes);
-    },
     trackRequest(req: Request, res: ServerResponse, handle: () => void) {
       const request = requestTelemetry(req);
       if (!request) return handle();

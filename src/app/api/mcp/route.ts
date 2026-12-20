@@ -1,9 +1,8 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { readRequestBody } from "@modelcontextprotocol/sdk/server/requestBody.js";
 import { handler, json, HttpError, resolveBearer } from "@/server/http";
-import { recordRequestTelemetry } from "@/server/request-telemetry";
 import { recordMcpActivity } from "@/server/tokens";
-import { mcpRequestIn } from "./activity";
+import { mcpActivityIn } from "./activity";
 import { AGENT_DOCS_URL } from "@/lib/mcp";
 import { mcpPublicOrigin, mcpRestOrigin } from "@/server/mcp-origin";
 import { MCP_MAX_REQUEST_BODY_BYTES, mcpBodyTooLargeMessage } from "@/server/mcp-body";
@@ -52,7 +51,7 @@ async function serve(incoming: Request): Promise<Response> {
     }
     req = new Request(req.url, { method: req.method, headers: req.headers, body: body.text });
   }
-  const requestInfo = await mcpRequestIn(req);
+  const activity = await mcpActivityIn(req);
 
   const client = createClient({
     baseUrl: mcpRestOrigin(),
@@ -75,15 +74,7 @@ async function serve(incoming: Request): Promise<Response> {
     }
     // Authentication alone is not a connection; only record methods the transport accepted.
     if (res.ok) {
-      if (requestInfo.operations.length > 0) {
-        recordRequestTelemetry({
-          "mcp.access_key_id": actor.tokenId,
-          ...(requestInfo.clientName ? { "mcp.client": requestInfo.clientName } : {}),
-          "mcp.operation": requestInfo.operations.join(","),
-          ...(requestInfo.tools.length > 0 ? { "mcp.tool": requestInfo.tools.join(",") } : {}),
-        });
-      }
-      for (const kind of requestInfo.activities) void recordMcpActivity(actor.tokenId, kind).catch(() => {});
+      for (const kind of activity) void recordMcpActivity(actor.tokenId, kind).catch(() => {});
     }
     return res;
   } finally {
