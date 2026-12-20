@@ -28,6 +28,7 @@ import { attachCollab, COLLAB_PATH, protectUpgradePath } from "@/server/collab/w
 import { closeDb, getDb } from "@/server/db";
 import { purgeTrashOlderThan, TRASH_RETENTION_DAYS } from "@/server/documents";
 import { httpOrigin, mcpRestOrigin } from "@/server/mcp-origin";
+import { setRequestTelemetrySink } from "@/server/request-telemetry";
 import { REMOTE_ADDR_HEADER } from "@/server/rate-limit";
 import { localAccess } from "../scripts/lib/dev-origins.mjs";
 import {
@@ -320,6 +321,7 @@ function listenWithRetry(
 async function main() {
   analytics = createTrafficAnalytics();
   globalThis.markdocReportRequestError = analytics?.reportError;
+  setRequestTelemetrySink(analytics?.setRequestAttributes);
   let requestHandler: ((req: IncomingMessage, res: ServerResponse) => void) | null = null;
   const server = createServer((req, res) => {
     // First, before anything reads the request or writes the response: a client that leaves mid-body or
