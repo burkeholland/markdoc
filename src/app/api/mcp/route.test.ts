@@ -3,6 +3,7 @@ import { describe, expect, it, beforeAll, vi } from "vitest";
 
 import { hasConnected } from "@/lib/agent-keys";
 import { PNG, pngOfSize } from "@/server/assets.fixtures";
+import { setRequestTelemetrySink } from "@/server/request-telemetry";
 
 process.env.PGLITE_DATA_DIR = "memory://";
 process.env.AUTH_SECRET = "test-secret-test-secret-test-secret";
@@ -24,7 +25,7 @@ const { GET, POST, DELETE } = await import("./route");
 const { POST: uploadAsset } = await import("../documents/[id]/assets/route");
 const { GET: readAsset } = await import("../assets/[id]/route");
 const { MAX_ASSET_BYTES } = await import("@/server/assets");
-const { mcpActivityIn } = await import("./activity");
+const { mcpRequestIn } = await import("./activity");
 const { listToolNames } = await import("../../../../mcp/tools.mjs");
 const { mcpRestOrigin } = await import("@/server/mcp-origin");
 
@@ -61,14 +62,75 @@ beforeAll(async () => {
 });
 
 describe("/api/mcp records MCP activity on the token (Settings checklist)", () => {
-  it("mcpActivityIn reads tools/list and tools/call from single and batched bodies, ignores the rest", async () => {
+  it("mcpRequestIn reads caller and operation details from single and batched bodies", async () => {
     const mk = (body: unknown, method = "POST") => new Request(URL_, { method, headers: { "Content-Type": "application/json" }, body: method === "GET" ? undefined : JSON.stringify(body) });
-    expect(await mcpActivityIn(mk(rpc("tools/list")))).toEqual(["list"]);
-    expect(await mcpActivityIn(mk(rpc("tools/call", { name: "x" })))).toEqual(["call"]);
-    expect(await mcpActivityIn(mk([rpc("initialize"), rpc("tools/list"), rpc("tools/call"), rpc("tools/list", {}, 2)]))).toEqual(["list", "call"]);
-    expect(await mcpActivityIn(mk(rpc("initialize")))).toEqual([]);
-    expect(await mcpActivityIn(mk(null, "GET"))).toEqual([]);
-    expect(await mcpActivityIn(new Request(URL_, { method: "POST", body: "{not json" }))).toEqual([]);
+    expect(await mcpRequestIn(mk(rpc("tools/list")))).toEqual({
+      activities: ["list"],
+      clientName: null,
+      operations: ["tools/list"],
+      tools: [],
+    });
+    expect(await mcpRequestIn(mk(rpc("tools/call", { name: "markdoc_whoami" })))).toEqual({
+      activities: ["call"],
+      clientName: null,
+      operations: ["tools/call"],
+      tools: ["markdoc_whoami"],
+    });
+    const body = [
+      rpc("initialize", { clientInfo: { name: "Cursor", version: "1.2.3" } }),
+      rpc("tools/list"),
+      rpc("tools/call", { name: "markdoc_whoami" }),
+      rpc("tools/list", {}, 2),
+    ];
+    const req = mk(body);
+    expect(await mcpRequestIn(req)).toEqual({
+      activities: ["list", "call"],
+      clientName: "Cursor",
+      operations: ["initialize", "tools/list", "tools/call"],
+      tools: ["markdoc_whoami"],
+    });
+    expect(await req.json()).toEqual(body);
+    expect(await mcpRequestIn(mk(rpc("initialize")))).toEqual({
+      activities: [],
+      clientName: null,
+      operations: ["initialize"],
+      tools: [],
+    });
+    expect(await mcpRequestIn(mk(null, "GET"))).toEqual({
+      activities: [],
+      clientName: null,
+      operations: [],
+      tools: [],
+    });
+    expect(await mcpRequestIn(new Request(URL_, { method: "POST", body: "{not json" }))).toEqual({
+      activities: [],
+      clientName: null,
+      operations: [],
+      tools: [],
+    });
+  });
+
+  it("adds the access-key ID and operation to request telemetry without recording the token", async () => {
+    const accessKey = (await listApiTokens(userId)).find((candidate) => candidate.name === "Copilot CLI")!;
+    const telemetry = vi.fn();
+    setRequestTelemetrySink(telemetry);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ user: { id: userId, login: "mia", name: "Mia" }, agent: "Copilot CLI" }), { headers: { "Content-Type": "application/json" } }));
+    try {
+      const res = await call("POST", {
+        headers: { "Content-Type": "application/json", Accept: MCP_ACCEPT, ...bearer(token) },
+        body: rpc("tools/call", { name: "markdoc_whoami", arguments: {} }),
+      });
+      expect(res.status).toBe(200);
+      expect(telemetry).toHaveBeenCalledWith({
+        "mcp.access_key_id": accessKey.id,
+        "mcp.operation": "tools/call",
+        "mcp.tool": "markdoc_whoami",
+      });
+      expect(JSON.stringify(telemetry.mock.calls)).not.toContain(token);
+    } finally {
+      fetchSpy.mockRestore();
+      setRequestTelemetrySink(undefined);
+    }
   });
 
   it("a fresh token has neither timestamp; tools/list sets lastMcpSeenAt only; tools/call sets lastMcpCallAt", async () => {
