@@ -2,10 +2,11 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { readRequestBody } from "@modelcontextprotocol/sdk/server/requestBody.js";
 import { handler, json, HttpError, resolveBearer } from "@/server/http";
 import { recordMcpActivity } from "@/server/tokens";
-import { mcpActivityIn } from "./activity";
+import { mcpActivityFrom, readMcpMessage } from "./activity";
 import { AGENT_DOCS_URL } from "@/lib/mcp";
 import { mcpPublicOrigin, mcpRestOrigin } from "@/server/mcp-origin";
 import { MCP_MAX_REQUEST_BODY_BYTES, mcpBodyTooLargeMessage } from "@/server/mcp-body";
+import { mcpTrafficDimensions } from "@/server/mcp-traffic";
 import { createClient, createMarkdocServer, listToolNames, SERVER_INFO } from "../../../../mcp/tools.mjs";
 
 /**
@@ -23,6 +24,7 @@ import { createClient, createMarkdocServer, listToolNames, SERVER_INFO } from ".
 export const dynamic = "force-dynamic";
 
 const TOOL_NAMES = listToolNames();
+const TELEMETRY_TOOLS = new Set(TOOL_NAMES);
 const TOKEN_HINT = "Create an access key at /settings (AI agents → Create access key) and send it as Authorization: Bearer <token>";
 const unauthorized = (why: string) => new HttpError(401, `${why} ${TOKEN_HINT}`, { docs: AGENT_DOCS_URL, settings: "/settings#tokens" });
 
@@ -41,17 +43,23 @@ async function serve(incoming: Request): Promise<Response> {
   if (!token) throw unauthorized("Authorization: Bearer <token> is required.");
   const actor = await resolveBearer(token, req.headers, { recordUse: false });
   if (!actor) throw unauthorized("This endpoint is for API tokens (agents).");
+  const recordTraffic = (message?: unknown) => globalThis.markdocRecordMcpTraffic?.(
+    mcpTrafficDimensions(message, req.headers.get("user-agent") ?? undefined, actor, TELEMETRY_TOOLS),
+  );
   // Read the body once, under our bound (#2289), before anything parses it: the activity check below
   // would otherwise buffer a body of any size. A Content-Length over the bound is refused unread.
   if (req.method === "POST") {
     const body = await readRequestBody(req, MCP_MAX_REQUEST_BODY_BYTES);
     if (body.tooLarge) {
+      recordTraffic();
       void req.body?.cancel().catch(() => {});
       return tooLarge();
     }
     req = new Request(req.url, { method: req.method, headers: req.headers, body: body.text });
   }
-  const activity = await mcpActivityIn(req);
+  const message = await readMcpMessage(req);
+  if (req.method === "POST") recordTraffic(message);
+  const activity = mcpActivityFrom(message);
 
   const client = createClient({
     baseUrl: mcpRestOrigin(),

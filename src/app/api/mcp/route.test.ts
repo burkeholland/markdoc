@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import { createHmac } from "node:crypto";
 import { describe, expect, it, beforeAll, vi } from "vitest";
 
 import { hasConnected } from "@/lib/agent-keys";
@@ -24,7 +25,7 @@ const { GET, POST, DELETE } = await import("./route");
 const { POST: uploadAsset } = await import("../documents/[id]/assets/route");
 const { GET: readAsset } = await import("../assets/[id]/route");
 const { MAX_ASSET_BYTES } = await import("@/server/assets");
-const { mcpActivityIn } = await import("./activity");
+const { mcpActivityFrom, readMcpMessage } = await import("./activity");
 const { listToolNames } = await import("../../../../mcp/tools.mjs");
 const { mcpRestOrigin } = await import("@/server/mcp-origin");
 
@@ -62,6 +63,7 @@ beforeAll(async () => {
 
 describe("/api/mcp records MCP activity on the token (Settings checklist)", () => {
   it("mcpActivityIn reads tools/list and tools/call from single and batched bodies, ignores the rest", async () => {
+    const mcpActivityIn = async (req: Request) => mcpActivityFrom(await readMcpMessage(req));
     const mk = (body: unknown, method = "POST") => new Request(URL_, { method, headers: { "Content-Type": "application/json" }, body: method === "GET" ? undefined : JSON.stringify(body) });
     expect(await mcpActivityIn(mk(rpc("tools/list")))).toEqual(["list"]);
     expect(await mcpActivityIn(mk(rpc("tools/call", { name: "x" })))).toEqual(["call"]);
@@ -135,6 +137,35 @@ describe("/api/mcp records MCP activity on the token (Settings checklist)", () =
 });
 
 describe("/api/mcp", () => {
+  it("reports only safe dimensions for authenticated calls, initialization, and batches", async () => {
+    const key = await createApiToken(userId, "Copilot app", 30);
+    const privateKey = await createApiToken(userId, "Mia Example", 30);
+    const recorded = vi.fn();
+    vi.stubGlobal("markdocRecordMcpTraffic", recorded);
+    const headers = { "Content-Type": "application/json", Accept: MCP_ACCEPT, "User-Agent": "node/22.2.0 Mia Example" };
+    try {
+      expect((await call("POST", { headers, body: rpc("ping") })).status).toBe(401);
+      expect(recorded).not.toHaveBeenCalled();
+      await call("POST", { headers: { ...headers, ...bearer(key.token) }, body: rpc("initialize", {
+        protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "GitHub Copilot CLI", version: "0" },
+      }) });
+      await call("POST", { headers: { ...headers, ...bearer(key.token) }, body: rpc("tools/call", {
+        name: "markdoc_whoami", arguments: { id: "private-document" },
+      }) });
+      await call("POST", { headers: { ...headers, ...bearer(privateKey.token) }, body: [rpc("ping")] });
+      await call("POST", { headers: { ...headers, ...bearer(privateKey.token) }, body: rpc("private@example.com") });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const hash = (id: string) => createHmac("sha256", process.env.AUTH_SECRET!).update(id).digest("hex").slice(0, 12);
+    expect(recorded.mock.calls).toEqual([
+      [{ "mcp.method": "initialize", "mcp.tool": "", "mcp.key": hash(key.id), "mcp.client": "copilot-cli", "mcp.keyName": "Copilot app" }],
+      [{ "mcp.method": "tools/call", "mcp.tool": "markdoc_whoami", "mcp.key": hash(key.id), "mcp.client": "node", "mcp.keyName": "Copilot app" }],
+      [{ "mcp.method": "batch", "mcp.tool": "", "mcp.key": hash(privateKey.id), "mcp.client": "node" }],
+      [{ "mcp.method": "other", "mcp.tool": "", "mcp.key": hash(privateKey.id), "mcp.client": "node" }],
+    ]);
+  });
+
   it("uploads a 5 MiB image through the real asset route and returns Markdown and a readable asset", async () => {
     const id = "mcp-image-doc";
     const db = await getDb();

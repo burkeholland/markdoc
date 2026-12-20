@@ -7,6 +7,7 @@ import { BatchLogRecordProcessor, LoggerProvider } from "@opentelemetry/sdk-logs
 import { BasicTracerProvider, BatchSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { isPageViewRoute, PAGE_VIEW_ENDPOINT, PAGE_VIEW_ROUTE_HEADER, pageViewRoute } from "../src/lib/traffic-analytics";
 import { requestPath, routeShape } from "./route-shape";
+import { mcpClient, type McpTrafficDimensions } from "../src/server/mcp-traffic";
 
 declare global {
   var markdocReportRequestError: ((error: unknown) => void) | undefined;
@@ -55,7 +56,7 @@ export function createTrafficAnalytics(connectionString = process.env.APPLICATIO
   });
   const tracer = traces.getTracer("markdoc-traffic");
   const logger = logs.getLogger("markdoc-traffic");
-  const current = new AsyncLocalStorage<{ span: Span; failed: boolean }>();
+  const current = new AsyncLocalStorage<{ span: Span; failed: boolean; mcp: boolean }>();
 
   function reportError(error: unknown) {
     const request = current.getStore();
@@ -68,6 +69,10 @@ export function createTrafficAnalytics(connectionString = process.env.APPLICATIO
 
   return {
     reportError,
+    recordMcpTraffic(dimensions: McpTrafficDimensions) {
+      const request = current.getStore();
+      if (request?.mcp) request.span.setAttributes({ ...dimensions });
+    },
     trackRequest(req: Request, res: ServerResponse, handle: () => void) {
       const request = requestTelemetry(req);
       if (!request) return handle();
@@ -81,7 +86,14 @@ export function createTrafficAnalytics(connectionString = process.env.APPLICATIO
           "markdoc.traffic": traffic,
         },
       }, ROOT_CONTEXT);
-      const tracked = { span, failed: false };
+      const mcp = method === "POST" && requestPath(req.url ?? "") === "/api/mcp";
+      if (mcp) span.setAttributes({
+        "mcp.method": "",
+        "mcp.tool": "",
+        "mcp.key": "",
+        "mcp.client": mcpClient(req.headers["user-agent"]),
+      });
+      const tracked = { span, failed: false, mcp };
       const complete = () => {
         res.off("finish", complete);
         res.off("close", complete);

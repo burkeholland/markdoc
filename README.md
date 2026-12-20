@@ -173,6 +173,12 @@ normal browser can still be counted; browsers without JavaScript are not counted
 page-view receiver and common static assets. `AppExceptions` records request exception
 types, without raw messages or stacks. Keep Application Insights IP masking enabled.
 
+For `POST /api/mcp`, `AppRequests.Properties` includes `mcp.method` (or `batch`),
+`mcp.tool`, `mcp.key`, and `mcp.client`. The key is a 12-character HMAC of the
+authenticated access-key ID using `AUTH_SECRET`; rotating that secret changes the ID.
+Client, method, tool, and optional `mcp.keyName` values are limited to known labels
+so caller-supplied text and tool arguments are not exported.
+
 ## Test it
 
 ```bash

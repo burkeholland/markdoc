@@ -320,6 +320,7 @@ function listenWithRetry(
 async function main() {
   analytics = createTrafficAnalytics();
   globalThis.markdocReportRequestError = analytics?.reportError;
+  globalThis.markdocRecordMcpTraffic = analytics?.recordMcpTraffic;
   let requestHandler: ((req: IncomingMessage, res: ServerResponse) => void) | null = null;
   const server = createServer((req, res) => {
     // First, before anything reads the request or writes the response: a client that leaves mid-body or
