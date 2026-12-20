@@ -176,9 +176,10 @@ types, without raw messages or stacks. Keep Application Insights IP masking enab
 For `POST /api/mcp`, `AppRequests.Properties` includes `mcp.method` (or `batch`),
 `mcp.tool`, `mcp.key`, and `mcp.client`. The key is a 12-character HMAC of the
 authenticated access-key ID using `AUTH_SECRET`; rotating that secret changes the ID.
-`mcp.method` is the JSON-RPC method as sent (`invalid` if it is not a plain method name).
-`mcp.client` is a short lowercase slug of `initialize` `clientInfo.name`, or of the
-User-Agent product token; the full User-Agent is never exported. `mcp.tool` is limited to
+`mcp.method` is the JSON-RPC method as sent (`invalid` if it is not a plain method name
+or looks like a credential or ID). `mcp.client` is a short lowercase slug of `initialize`
+`clientInfo.name`, or of the User-Agent product token (`redacted` if it looks like an email,
+credential, or ID); the full User-Agent is never exported. `mcp.tool` is limited to
 registered tool names and `mcp.keyName` to known non-personal key labels, so tool
 arguments and personal key names are not exported.
 
