@@ -12,29 +12,14 @@ declare global {
   var markdocRecordMcpTraffic: ((dimensions: McpTrafficDimensions) => void) | undefined;
 }
 
-const methods = new Set([
-  "initialize", "ping", "tools/list", "tools/call", "resources/list", "resources/read",
-  "resources/templates/list", "resources/subscribe", "resources/unsubscribe",
-  "prompts/list", "prompts/get", "logging/setLevel", "completion/complete",
-  "notifications/initialized", "notifications/cancelled", "notifications/progress",
-  "notifications/roots/list_changed", "roots/list", "sampling/createMessage",
-  "elicitation/create", "tasks/list", "tasks/get", "tasks/result", "tasks/cancel",
-]);
+// JSON-RPC method names are short slash-separated identifiers; anything else is recorded as "invalid".
+const methodName = /^[A-Za-z][A-Za-z0-9_./-]{0,63}$/;
 
-// Client names and key labels are user-controlled. Only recognized product labels leave the app.
-const clients: ReadonlyMap<string, string> = new Map([
-  ["copilot", "copilot"], ["copilot app", "copilot-app"], ["copilot-app", "copilot-app"],
-  ["github copilot", "github-copilot"], ["github-copilot", "github-copilot"],
-  ["github copilot cli", "copilot-cli"], ["github-copilot-cli", "copilot-cli"],
-  ["copilot-cli", "copilot-cli"], ["vscode", "vscode"], ["visual studio code", "vscode"],
-  ["claude", "claude"], ["claude desktop", "claude-desktop"], ["claude-desktop", "claude-desktop"],
-  ["claude-code", "claude-code"], ["claude code", "claude-code"], ["cursor", "cursor"],
-  ["codex", "codex"], ["codex-cli", "codex-cli"], ["mcp-inspector", "mcp-inspector"],
-  ["mcp-remote", "mcp-remote"], ["node", "node"], ["undici", "undici"],
-  ["mozilla", "mozilla"], ["curl", "curl"], ["go-http-client", "go-http-client"],
-  ["python-requests", "python-requests"], ["python-httpx", "python-httpx"],
-  ["markdoc", "markdoc"], ["markdoc-copilot", "markdoc-copilot"],
-]);
+// Client names are recorded as short lowercase slugs, never the raw header or clientInfo text.
+function slug(value: string): string {
+  return value.trim().toLowerCase().replace(/[^a-z0-9._]+/g, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 40);
+}
+
 const keyNames = new Set(["Copilot app", "GitHub Copilot", "VS Code", "Claude Desktop", "Cursor"]);
 
 function field(value: unknown, key: string): unknown {
@@ -44,8 +29,8 @@ function field(value: unknown, key: string): unknown {
 }
 
 export function mcpClient(userAgent: string | undefined): string {
-  const product = userAgent?.trimStart().match(/^[a-z][a-z0-9_-]{0,39}(?=[/\s]|$)/i)?.[0];
-  return product ? clients.get(product.toLowerCase()) ?? "other" : "";
+  const product = userAgent?.trimStart().match(/^[^\s/]{1,64}/)?.[0];
+  return product ? slug(product) : "";
 }
 
 export function mcpTrafficDimensions(
@@ -57,8 +42,7 @@ export function mcpTrafficDimensions(
 ): McpTrafficDimensions {
   const rawMethod = field(body, "method");
   const method = Array.isArray(body) ? "batch"
-    : typeof rawMethod === "string" && methods.has(rawMethod) ? rawMethod
-    : typeof rawMethod === "string" ? "other" : "";
+    : typeof rawMethod === "string" ? (methodName.test(rawMethod) ? rawMethod : "invalid") : "";
   const params = field(body, "params");
   const tool = method === "tools/call" ? field(params, "name") : undefined;
   const name = method === "initialize" ? field(field(params, "clientInfo"), "name") : undefined;
@@ -66,7 +50,7 @@ export function mcpTrafficDimensions(
     "mcp.method": method,
     "mcp.tool": typeof tool === "string" && toolNames.has(tool) ? tool : "",
     "mcp.key": secret ? createHmac("sha256", secret).update(actor.tokenId).digest("hex").slice(0, 12) : "",
-    "mcp.client": (typeof name === "string" && clients.get(name.trim().toLowerCase())) || mcpClient(userAgent),
+    "mcp.client": (typeof name === "string" && slug(name)) || mcpClient(userAgent),
     ...(keyNames.has(actor.agent) ? { "mcp.keyName": actor.agent } : {}),
   };
 }

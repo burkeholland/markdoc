@@ -153,16 +153,18 @@ describe("/api/mcp", () => {
         name: "markdoc_whoami", arguments: { id: "private-document" },
       }) });
       await call("POST", { headers: { ...headers, ...bearer(privateKey.token) }, body: [rpc("ping")] });
+      await call("POST", { headers: { ...headers, ...bearer(privateKey.token) }, body: rpc("custom/unlistedMethod") });
       await call("POST", { headers: { ...headers, ...bearer(privateKey.token) }, body: rpc("private@example.com") });
     } finally {
       vi.unstubAllGlobals();
     }
     const hash = (id: string) => createHmac("sha256", process.env.AUTH_SECRET!).update(id).digest("hex").slice(0, 12);
     expect(recorded.mock.calls).toEqual([
-      [{ "mcp.method": "initialize", "mcp.tool": "", "mcp.key": hash(key.id), "mcp.client": "copilot-cli", "mcp.keyName": "Copilot app" }],
+      [{ "mcp.method": "initialize", "mcp.tool": "", "mcp.key": hash(key.id), "mcp.client": "github-copilot-cli", "mcp.keyName": "Copilot app" }],
       [{ "mcp.method": "tools/call", "mcp.tool": "markdoc_whoami", "mcp.key": hash(key.id), "mcp.client": "node", "mcp.keyName": "Copilot app" }],
       [{ "mcp.method": "batch", "mcp.tool": "", "mcp.key": hash(privateKey.id), "mcp.client": "node" }],
-      [{ "mcp.method": "other", "mcp.tool": "", "mcp.key": hash(privateKey.id), "mcp.client": "node" }],
+      [{ "mcp.method": "custom/unlistedMethod", "mcp.tool": "", "mcp.key": hash(privateKey.id), "mcp.client": "node" }],
+      [{ "mcp.method": "invalid", "mcp.tool": "", "mcp.key": hash(privateKey.id), "mcp.client": "node" }],
     ]);
   });
 
